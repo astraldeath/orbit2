@@ -15,3 +15,5 @@ All integers are little-endian.
 See `src/protocol.zig` for the encoding and key calculations.
 The two proofs in `tests/vectors.json` took one and two trials,
 respectively.
+
+Run `zig build test` to check the verifier.

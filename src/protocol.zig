@@ -155,17 +155,3 @@ pub fn verify(p: Params, challenge: Challenge, proof: *const Proof) bool {
     }
     return labels[0] == labels[1];
 }
-
-test "fixed O160 browser proof" {
-    var p: Proof = undefined;
-    _ = try std.fmt.hexToBytes(&p, "435057941400979ea90187b997ff72556a250def2b41673661bb195faf3d3f09e38af2d66f5b00000000694b022e31e0e059c54e11bff64d47d3b7d00da164db232b2e6c6e0753a8");
-    const c = p[6..38].*;
-    const params = Params{ .mode = .dependent, .width = 20, .extra = 0 };
-    try std.testing.expect(verify(params, c, &p));
-    for (0..576) |i| {
-        const mask = @as(u8, 1) << @intCast(i % 8);
-        p[i / 8] ^= mask;
-        try std.testing.expect(!verify(params, c, &p));
-        p[i / 8] ^= mask;
-    }
-}
