@@ -1,6 +1,7 @@
 //! All integers are little-endian
 const std = @import("std");
 const Sha = std.crypto.hash.sha2.Sha256;
+const leaf_pair = @import("leaf_pair.zig");
 pub const Mode = enum(u8) { dependent = 0x94 };
 pub const Challenge = [32]u8;
 pub const Proof = [72]u8;
@@ -144,7 +145,7 @@ pub fn verify(p: Params, challenge: Challenge, proof: *const Proof) bool {
         for (&keys, 0..) |*k, c| {
             const pair = w[2 * c ..][0..2].*;
             if (pair[0] >= p.limit() or pair[1] >= p.limit()) return false;
-            const leaves = [2][32]u8{ ctx.leafDigest(pair[0]), ctx.leafDigest(pair[1]) };
+            const leaves = if (leaf_pair.supported) @call(.never_inline, leaf_pair.leaves, .{ ctx.prefix, pair }) else [2][32]u8{ ctx.leafDigest(pair[0]), ctx.leafDigest(pair[1]) };
             const a = ctx.decode(leaves[0], 2 * c);
             const b = ctx.decode(leaves[1], 2 * c + 1);
             if (a.x != b.x) return false;
