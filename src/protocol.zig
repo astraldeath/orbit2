@@ -156,3 +156,51 @@ pub fn verify(p: Params, challenge: Challenge, proof: *const Proof) bool {
     }
     return labels[0] == labels[1];
 }
+
+/// Hash both pairs of the same color together to fill all four SSE2 lanes
+pub fn verifyFour(p: Params, challenge: Challenge, proof: *const Proof) bool {
+    if (!p.valid() or !std.mem.eql(u8, &p.header(challenge), proof[0..38])) return false;
+    const witnesses = [2]Witness{ unpack(proof[42..57]), unpack(proof[57..72]) };
+    for (witnesses) |w| {
+        for (w) |index| if (index >= p.limit()) return false;
+    }
+    const sha4 = @import("sha4.zig");
+    const trial = std.mem.readInt(u32, proof[38..42], .little);
+    var ctx = Context.init(p, challenge, trial, 0);
+    const start = sha4.prepare(ctx.prefix);
+    var keys: [2][3]u32 = undefined;
+    inline for (0..3) |c| {
+        const left = witnesses[0][2 * c ..][0..2].*;
+        const right = witnesses[1][2 * c ..][0..2].*;
+        const leaves = @call(.never_inline, sha4.proofLeaves, .{ ctx.prefix, left ++ right, &start });
+        inline for (0..2) |side| {
+            const a = ctx.decode(leaves[2 * side], 2 * c);
+            const b = ctx.decode(leaves[2 * side + 1], 2 * c + 1);
+            if (a.x != b.x) return false;
+            const pair = witnesses[side][2 * c ..][0..2].*;
+            keys[side][c] = a.y ^ b.y ^ indexProduct(pair[0], pair[1], if (c == 2) 21 else 20);
+        }
+    }
+    var labels: [2]u64 = undefined;
+    for (witnesses, keys, 0..) |w, k, side| {
+        ctx.prefix[36] = @intCast(side);
+        if (k[0] != k[1] or k[2] != ctx.target(w[0..4].*, k[0])) return false;
+        labels[side] = ctx.root(w);
+    }
+    return labels[0] == labels[1];
+}
+
+test "four proof leaves preserve both side tags and all digest bytes" {
+    const sha4 = @import("sha4.zig");
+    const p = Params{ .mode = .dependent, .width = 20, .extra = 0 };
+    const indices = [4]u32{ 0, 0x10203, 0x10203, p.limit() - 1 };
+    for ([_]u32{ 0, 0x12345678, 0xffffffff }) |trial| {
+        var ctx = Context.init(p, @splat(0xa5), trial, 0);
+        const start = sha4.prepare(ctx.prefix);
+        const batch = sha4.proofLeaves(ctx.prefix, indices, &start);
+        for (indices, batch, 0..) |index, digest, lane| {
+            ctx.prefix[36] = @intCast(lane / 2);
+            try std.testing.expectEqual(ctx.leafDigest(index), digest);
+        }
+    }
+}

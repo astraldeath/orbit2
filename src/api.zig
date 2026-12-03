@@ -10,7 +10,7 @@ comptime {
 }
 
 pub fn verify(challenge: Challenge, proof: *const Proof) bool {
-    return pow.verify(config, challenge, proof);
+    return pow.verifyFour(config, challenge, proof);
 }
 
 export fn o160_verify(challenge: [*]const u8, challenge_len: usize, proof: [*]const u8, proof_len: usize) u8 {
