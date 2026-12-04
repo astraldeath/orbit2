@@ -32,6 +32,56 @@ pub fn prepare(prefix: [37]u8) State {
     return state;
 }
 
+pub fn leaves(prefix: [37]u8, first: u32) [4][32]u8 {
+    return leavesFrom(prefix, first, {}, false);
+}
+
+pub fn leavesFrom(prefix: [37]u8, first: u32, start: anytype, comptime expanded: bool) [4][32]u8 {
+    var w: [64]V = undefined;
+    inline for (0..9) |i| w[i] = @splat(std.mem.readInt(u32, prefix[4 * i ..][0..4], .big));
+    // The little-endian index spans two big-endian SHA words
+    inline for (0..4) |lane| {
+        const id = @byteSwap(first + @as(u32, lane));
+        w[9][lane] = (@as(u32, prefix[36]) << 24) | (id >> 8);
+        w[10][lane] = (id << 24) | 0x00800000;
+    }
+    for (11..15) |i| w[i] = @splat(0);
+    w[15] = @splat(41 * 8);
+    const state = compress(&w, start, expanded);
+    var result: [4][32]u8 = undefined;
+    inline for (state, 0..) |word, i| {
+        inline for (0..4) |lane| std.mem.writeInt(u32, result[lane][4 * i ..][0..4], word[lane], .big);
+    }
+    return result;
+}
+
+/// Pack the domain, indices and optional key directly into SHA words
+/// The first index starts eight bits into word nine
+pub fn queued(prefix: [37]u8, comptime domain: u8, tuples: *const [4][if (domain == 4) 4 else 6]u32, keys: if (domain == 4) *const [4]u32 else void, start: anytype, comptime expanded: bool) [4]u64 {
+    if (domain != 2 and domain != 4) @compileError("invalid join domain");
+    var w: [64]V = undefined;
+    inline for (0..9) |i| w[i] = @splat(std.mem.readInt(u32, prefix[4 * i ..][0..4], .big));
+    inline for (0..4) |lane| {
+        const v = tuples[lane];
+        const tail = if (domain == 4) keys[lane] else v[4];
+        w[9][lane] = @byteSwap(@as(u32, prefix[36] | domain) | (v[0] << 8) | (v[1] << 28));
+        w[10][lane] = @byteSwap((v[1] >> 4) | (v[2] << 16));
+        w[11][lane] = @byteSwap((v[2] >> 16) | (v[3] << 4) | (tail << 24));
+        w[12][lane] = @byteSwap((tail >> 8) | (if (domain == 4) @as(u32, 0x80000000) else v[5] << 12));
+    }
+    return finish(&w, if (domain == 4) 14 else 15, start, expanded);
+}
+
+inline fn finish(w: *[64]V, comptime len: usize, start: anytype, comptime expanded: bool) [4]u64 {
+    w[13] = @splat(if (len == 15) 0x80000000 else 0);
+    w[14] = @splat(0);
+    w[15] = @splat((37 + len) * 8);
+    const state = compress(w, start, expanded);
+    var result: [4]u64 = undefined;
+    inline for (0..4) |i| result[i] = @byteSwap(state[0][i]) | (@as(u64, @byteSwap(state[1][i])) << 32);
+    return result;
+}
+
 inline fn step(out: *State, word: V, i: usize) void {
     const state = out.*;
     const a, const b, const c, const d, const e, const f, const g, const h = state;

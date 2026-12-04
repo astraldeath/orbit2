@@ -1,16 +1,17 @@
 //! Verify a proof against the challenge issued by the server
 const std = @import("std");
-const pow = @import("protocol.zig");
+const pow = @import("root.zig");
 
 pub const config = pow.Params{ .mode = .dependent, .width = 20, .extra = 0 };
+pub const workspace_bytes = pow.requiredMemory(config) catch unreachable;
 pub const Challenge = pow.Challenge;
 pub const Proof = pow.Proof;
 comptime {
-    if (@backingInt(config.mode) != 0x94 or @sizeOf(Proof) != 72) @compileError("O160 protocol drift");
+    if (@backingInt(config.mode) != 0x94 or workspace_bytes != 42467328 or @sizeOf(Proof) != 72) @compileError("O160 protocol drift");
 }
 
 pub fn verify(challenge: Challenge, proof: *const Proof) bool {
-    return pow.verifyFour(config, challenge, proof);
+    return pow.verify(config, challenge, proof);
 }
 
 export fn o160_verify(challenge: [*]const u8, challenge_len: usize, proof: [*]const u8, proof_len: usize) u8 {
