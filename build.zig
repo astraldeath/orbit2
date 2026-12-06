@@ -16,4 +16,30 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) });
     b.step("test", "Test the native verifier").dependOn(&b.addRunArtifact(tests).step);
+    inline for (.{"indexed"}, .{"orbit2-scalar"}) |layout, name| {
+        const shared = comptime std.mem.eql(u8, layout, "parallel");
+        const scalar = comptime std.mem.eql(u8, layout, "indexed");
+        const options = b.addOptions();
+        options.addOption([]const u8, "layout", layout);
+        const wasm = b.addExecutable(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/wasm.zig"),
+                .strip = true,
+                .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding, .cpu_features_add = if (shared) std.Target.wasm.featureSet(&.{ .simd128, .atomics, .bulk_memory, .mutable_globals }) else if (scalar) .empty else std.Target.wasm.featureSet(&.{.simd128}) }),
+                .optimize = .ReleaseFast,
+            }),
+        });
+        wasm.root_module.addOptions("wasm_options", options);
+        if (shared) {
+            wasm.import_memory = true;
+            wasm.shared_memory = true;
+            wasm.max_memory = 44 * 1024 * 1024;
+            wasm.stack_size = 1024 * 1024;
+            wasm.root_module.export_symbol_names = &.{"__stack_pointer"};
+        }
+        wasm.entry = .disabled;
+        wasm.rdynamic = true;
+        b.getInstallStep().dependOn(&b.addInstallArtifact(wasm, .{ .dest_dir = .{ .override = .{ .custom = "web" } } }).step);
+    }
 }
