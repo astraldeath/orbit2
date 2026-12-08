@@ -1,0 +1,33 @@
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { verify } from '../zig-out/web/verify.js';
+
+function exercise(api, vector) {
+  const args = [148, 20, 0];
+  assert.equal(api.workspaceSize(0x81, 20, 0), 0);
+  assert.equal(api.solve(...args, 65), 1);
+  const size = api.workspaceSize(...args);
+  assert.equal(size, 42467328);
+  const need = api.workspacePtr() + size - api.memory.buffer.byteLength;
+  if (need > 0) api.memory.grow(Math.ceil(need / 65536));
+  assert.ok(api.memory.buffer.byteLength <= 44 * 1048576);
+  const challenge = Buffer.from(vector.challenge, 'hex');
+  new Uint8Array(api.memory.buffer, api.challengePtr(), 32).set(challenge);
+  if (vector.trials === 2) assert.equal(api.solve(...args, 1), 3);
+  assert.equal(api.solve(...args, 64), 0);
+  assert.equal(api.verify(...args), 1);
+  const proof = new Uint8Array(api.memory.buffer, api.proofPtr(), 72).slice();
+  assert.equal(Buffer.from(proof).toString('hex'), vector.proof);
+  return verify({ algorithm: 'O160', width: 20, extra: 0, challenge }, proof);
+}
+
+const vectors = JSON.parse(readFileSync(new URL('vectors.json', import.meta.url)));
+const load = (name) =>
+  new WebAssembly.Module(
+    readFileSync(new URL('../zig-out/web/' + name + '.wasm', import.meta.url)),
+  );
+for (const name of ['orbit2-scalar']) {
+  const api = new WebAssembly.Instance(load(name)).exports;
+  for (const v of vectors) assert.equal(await exercise(api, v), true);
+}
+console.log('Verified scalar WASM proofs.');
