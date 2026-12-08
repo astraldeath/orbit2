@@ -70,32 +70,49 @@ export async function verify(p, bytes) {
     message.set(payload, 37);
     return hash(message);
   }
-  const roots = [];
+  // Check the first pair before hashing the other ten indices
+  // Reuse both hashes for the A key
+  const first = await Promise.all([0, 1].map((i) => digest(0, u32(pairs[0][i]))));
+  const primary = (1 << (width - 1)) - 1;
+  if ((lane(first[0], 0).low ^ lane(first[1], 1).low) & primary) return false;
+  const sides = await Promise.all(
+    pairs.map((indices, side) =>
+      Promise.all(
+        indices.map((index, i) => (side === 0 && i < 2 ? first[i] : digest(side, u32(index)))),
+      ),
+    ),
+  );
+  const keys = [[], []];
   for (const side of [0, 1]) {
     const indices = pairs[side];
-    const leaves = await Promise.all(indices.map((index) => digest(side, u32(index))));
-    const keys = [];
     for (const color of [0, 1, 2]) {
       const x = width - 1 + Number(color === 2);
       const y = width + Number(color === 2);
       const i = color * 2;
-      const a = lane(leaves[i], i);
-      const b = lane(leaves[i + 1], i + 1);
+      const a = lane(sides[side][i], i);
+      const b = lane(sides[side][i + 1], i + 1);
       const low = a.low ^ b.low;
       if (low & ((1 << x) - 1)) return false;
       // The second field spans two 32-bit words
       const diff = (low >>> x) | ((a.high ^ b.high) << (32 - x));
-      keys.push((diff & ((1 << y) - 1)) ^ product(indices[i], indices[i + 1], y));
+      keys[side].push((diff & ((1 << y) - 1)) ^ product(indices[i], indices[i + 1], y));
     }
-    if (keys[0] !== keys[1]) return false;
-    const witness = witnesses[side];
-    const d = await digest(4 + side, Uint8Array.of(...witness.subarray(0, 10), ...u32(keys[0])));
-    let target = (d[0] | (d[1] << 8) | (d[2] << 16)) & ((1 << (width + 1)) - 1);
-    target ^= orbit(d, 160, keys[0]);
-    if (keys[2] !== target) return false;
-    roots.push(await digest(2 + side, witness));
+    if (keys[side][0] !== keys[side][1]) return false;
   }
-  const [left, right] = roots;
+  {
+    const targets = await Promise.all(
+      witnesses.map((w, side) =>
+        digest(4 + side, Uint8Array.of(...w.subarray(0, 10), ...u32(keys[side][0]))),
+      ),
+    );
+    for (const side of [0, 1]) {
+      const d = targets[side];
+      let target = (d[0] | (d[1] << 8) | (d[2] << 16)) & ((1 << (width + 1)) - 1);
+      target ^= orbit(d, 160, keys[side][0]);
+      if (keys[side][2] !== target) return false;
+    }
+  }
+  const [left, right] = await Promise.all(witnesses.map((w, side) => digest(2 + side, w)));
   const bits = 2 * width + extra - 5;
   const whole = bits >>> 3;
   for (let i = 0; i < whole; i++) if (left[i] !== right[i]) return false;
