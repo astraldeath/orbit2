@@ -3,6 +3,7 @@ const std = @import("std");
 
 const builtin = @import("builtin");
 const simd = builtin.cpu.arch == .wasm32 and std.Target.wasm.featureSetHas(builtin.cpu.features, .simd128);
+const parallel = false;
 
 const protocol = @import("protocol.zig");
 pub const Params = protocol.Params;
@@ -81,6 +82,8 @@ const Tables = struct {
     defer_links: bool = false,
 
     count: u32 = 0,
+    c_runs: if (simd) Runs else void = if (simd) undefined else {},
+
     fn init(allocator: std.mem.Allocator, n: usize) !Tables {
         const a = try allocator.alloc(u64, n / 32 * 39);
         const c = try allocator.alloc(u64, n / 32 * 39);
@@ -182,6 +185,13 @@ const Tables = struct {
             if (q.pending == 4) {
                 inline for (0..4) |i| labels[i] = protocol.project(labels[i], q.keys[i]);
             }
+            // A retry may use linked lists instead of the flat C table
+            if (simd and t.c.tagged) {
+                if (try q.probeRuns(t, ctx, side, &labels)) |proof| return proof;
+                q.pending = 0;
+                return null;
+            }
+
             for (q.ab[0..q.pending], 0..) |ab, i| {
                 var c = blk: {
                     const key = if (q.pending == 4) @as(u32, @truncate(labels[i])) & (protocol.bit(ctx.p.width + 1) - 1) else ctx.target(ab, q.keys[i]);
@@ -199,8 +209,290 @@ const Tables = struct {
             q.pending = 0;
             return null;
         }
+
+        fn probeRuns(q: *Join, t: *Tables, ctx: Context, side: u8, labels: *const [4]u64) !?[2]Witness {
+            const r = t.c_runs;
+            var entries: [4]u32 = undefined;
+            if (parallel and q.pending == 4) {
+                inline for (0..4) |i| entries[i] = r.range(@intCast(labels[i] & 0x1fffff));
+            }
+            for (q.ab[0..q.pending], 0..) |ab, i| {
+                const entry = if (parallel and q.pending == 4) entries[i] else r.range(
+                    if (q.pending == 4) @intCast(labels[i] & 0x1fffff) else ctx.target(ab, q.keys[i]),
+                );
+
+                for (r.pairs[entry & 0xffffff ..][0 .. entry >> 24]) |*packed_pair| {
+                    const v = std.mem.readInt(u40, packed_pair, .little);
+
+                    q.roots[q.count] = ab ++ Pair{ @intCast(v & 0xfffff), @intCast(v >> 20) };
+                    q.count += 1;
+
+                    if (q.count == 4) {
+                        if (try q.drainRoots(t, ctx, side)) |proof| return proof;
+                    }
+                }
+            }
+            return null;
+        }
     };
 
+    // Count pairs by A key before reusing the primary table
+    const Runs = struct {
+        offsets: []u8,
+        bases: []u32,
+        pairs: [][5]u8,
+
+        // Only the last 128 KiB still hold A data
+        // Keep the 2 MiB just before it for B bucket heads
+        fn buildC(scratch: []align(8) u8, input: []const u64) ?Runs {
+            const n = 1 << 20;
+            if (input.len > 39 * n / 64) return null;
+            const r = Runs{
+                .offsets = scratch[0 .. 2 * n],
+                .bases = std.mem.bytesAsSlice(u32, scratch[2 * n .. 2 * n + n / 4]),
+                .pairs = std.mem.bytesAsSlice([5]u8, scratch[2 * n + n / 4 .. 2 * n + n / 4 + 5 * (39 * n / 64)]),
+            };
+            @memset(r.offsets, 0);
+
+            for (input) |row| {
+                const key: u32 = @intCast(row >> 40);
+                const count = &r.offsets[key];
+                if (count.* == 255) return null;
+                count.* += 1;
+            }
+            return if (r.build(input)) r else null;
+        }
+
+        fn build(r: Runs, input: []const u64) bool {
+            if (input.len > r.pairs.len) return false;
+            var base: u32 = 0;
+            for (r.bases, 0..) |*block, group| {
+                var total: u32 = 0;
+                for (r.offsets[group * 32 ..][0..32]) |*cursor| {
+                    total += cursor.*;
+                    if (total > 255) return false;
+                    cursor.* = @intCast(total);
+                }
+                block.* = base | (total << 24);
+                base += total;
+            }
+            // Fill backwards to match insertion at the head of a list
+            // Each cursor ends at the start of its range
+            for (input) |row| {
+                const key: u32 = @intCast(row >> 40);
+                const cursor = &r.offsets[key];
+                cursor.* -= 1;
+                const dst = (r.bases[key >> 5] & 0xffffff) + cursor.*;
+                std.mem.writeInt(u40, &r.pairs[dst], @truncate(row), .little);
+            }
+            return true;
+        }
+
+        fn range(r: Runs, key: u32) u32 {
+            const block = r.bases[key >> 5];
+            const start: u32 = r.offsets[key];
+            const end: u32 = if (key & 31 == 31) block >> 24 else r.offsets[key + 1];
+            return ((block & 0xffffff) + start) | ((end - start) << 24);
+        }
+
+        fn probe(r: Runs, q: *Join, t: *Tables, ctx: Context, side: u8, key: u32, pair: Pair) !?[2]Witness {
+            const entry = r.range(key);
+
+            const start = entry & 0xffffff;
+            for (r.pairs[start..][0 .. entry >> 24]) |*packed_pair| {
+                const v = std.mem.readInt(u40, packed_pair, .little);
+
+                q.ab[q.pending] = .{ @intCast(v & 0xfffff), @intCast(v >> 20), pair[0], pair[1] };
+                q.keys[q.pending] = key;
+                q.pending += 1;
+                if (q.pending == 4) {
+                    if (try q.drainPairs(t, ctx, side)) |proof| return proof;
+                }
+            }
+            return null;
+        }
+    };
+
+    // Keep the last 11 MiB for left witnesses and reuse the rest on both sides
+    fn reuse(t: *Tables, workspace: []align(8) u8, ctx: Context, side: u8, stats: *Stats) !?[2]Witness {
+        const n = 1 << 20;
+        const m = 3 * n / 4;
+        var fixed = std.heap.FixedBufferAllocator.init(workspace[0 .. 29 * n + n / 2]);
+        const alloc = fixed.allocator();
+        var tmp = t.*;
+        tmp.a.tagged = true;
+        tmp.c.tagged = true;
+
+        if (!simd) tmp.heads = try alloc.alloc(u32, n / 2);
+        if (simd) tmp.c.rows = try alloc.alloc(u64, 39 * n / 64);
+        const wide_start = fixed.end_index;
+        tmp.a.heads = try alloc.alloc(u32, n / 4);
+        tmp.c.heads = try alloc.alloc(u32, n / 4);
+        if (!simd) tmp.c.rows = try alloc.alloc(u64, 39 * n / 64);
+        const arena_start = fixed.end_index;
+        if (simd) tmp.heads = try alloc.alloc(u32, n / 2);
+        // C can use the empty space at the front of A without touching its lanes
+        const region = try alloc.alloc(u64, 105 * n / 64);
+        const bytes = std.mem.sliceAsBytes(region);
+        const c_primary = std.mem.bytesAsSlice([6]u8, bytes[0 .. 6 * m]);
+        const a_primary = std.mem.bytesAsSlice([5]u8, bytes[0 .. 5 * m]);
+        tmp.a.rows = region[5 * m / 8 ..];
+        var runs: Runs = undefined;
+        if (simd) {
+            const arena = workspace[arena_start..][0 .. 2 * n + 5 * m];
+            const scratch = std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(tmp.a.rows));
+            runs = .{
+                .offsets = std.mem.sliceAsBytes(tmp.a.heads),
+                .bases = scratch[scratch.len - n / 32 ..],
+                .pairs = std.mem.bytesAsSlice([5]u8, arena[0 .. arena.len / 5 * 5]),
+            };
+        }
+        const a_raw = std.mem.bytesAsSlice([5]u8, bytes[bytes.len - 10 * m ..]);
+        const b_raw = try alloc.alloc([5]u8, 2 * m);
+        const c_bytes = std.mem.sliceAsBytes(tmp.c.rows);
+        const c_odd = std.mem.bytesAsSlice([6]u8, c_bytes[c_bytes.len - 6 * m ..]);
+        tmp.a.reset();
+        tmp.c.reset();
+        @memset(tmp.heads, 0);
+        // Before building A, use all three head arrays for C so each x has its own chain
+        const c_heads: []u32 = if (simd)
+            std.mem.bytesAsSlice(u32, workspace)[wide_start / 4 ..][0..n]
+        else
+            tmp.heads;
+        const state = if (simd) @import("sha4.zig").prepare(ctx.prefix) else {};
+        const start_state = if (simd) &state else {};
+        var batch: [4][32]u8 = undefined;
+        for (0..m) |i| {
+            if (simd and i % 4 == 0) batch = @import("sha4.zig").leavesFrom(ctx.prefix, @intCast(i), start_state, simd);
+
+            const d = if (simd) batch[i % 4] else ctx.leafDigest(@intCast(i));
+            a_raw[i] = d[0..5].*;
+            a_raw[m + i] = d[5..10].*;
+            b_raw[i] = d[10..15].*;
+            b_raw[m + i] = d[15..20].*;
+            const even = ctx.decode(d, 4);
+            const odd = ctx.decode(d, 5);
+            const head = &c_heads[even.x & (if (simd) n - 1 else n / 2 - 1)];
+            // The smaller index needs one more tag bit
+            std.mem.writeInt(u48, &c_primary[i], head.* | (@as(u48, even.y) << 20) | (@as(u48, even.x >> 19) << 41), .little);
+            head.* = @intCast(i + 1);
+            std.mem.writeInt(u48, &c_odd[i], odd.x | (@as(u48, odd.y) << 20), .little);
+        }
+
+        var join = Join{ .start = start_state };
+
+        inline for (.{ 2, 0, 1 }) |color| {
+            const is_c = color == 2;
+            if (simd and color == 0) tmp.a.reset();
+
+            if (simd and color == 1) {
+                // Keep the last 128 KiB free for the prefix array
+                if (tmp.a.used > tmp.a.rows.len - n / 64 or !Runs.build(runs, tmp.a.rows[0..tmp.a.used])) {
+                    stats.reuse_fallbacks += 1;
+                    return t.search(ctx, side);
+                }
+                const raw_edges = std.mem.sliceAsBytes(tmp.a.rows);
+                if (simd) {
+                    const cut = raw_edges.len - n / 8 - 2 * n;
+
+                    tmp.c_runs = Runs.buildC(raw_edges[0..cut], tmp.c.rows[0..tmp.c.used]) orelse {
+                        stats.reuse_fallbacks += 1;
+                        return t.search(ctx, side);
+                    };
+                    tmp.heads = std.mem.bytesAsSlice(u32, raw_edges)[cut / 4 ..][0 .. n / 2];
+                } else tmp.heads = std.mem.bytesAsSlice(u32, raw_edges)[n .. n + n / 2];
+            }
+            const buckets = if (simd and is_c) c_heads else tmp.heads;
+            const bucket_mask = if (simd and is_c) n - 1 else n / 2 - 1;
+            const raw = if (color == 0) a_raw else b_raw;
+            const primary = if (color == 0) a_primary else b_raw[0..m];
+            if (!is_c) {
+                @memset(tmp.heads, 0);
+                // Replace each left B entry with a 20-bit link and a 20-bit value in place
+                for (0..m) |i| {
+                    const x = std.mem.readInt(u40, &raw[i], .little);
+                    const h = &tmp.heads[@intCast(x & (n / 2 - 1))];
+                    std.mem.writeInt(u40, &primary[i], h.* | ((x >> 19) << 20), .little);
+                    h.* = @intCast(i + 1);
+                }
+            }
+            const Row = if (is_c) u48 else u40;
+            const source = if (is_c) c_odd else raw[m..];
+            const rows = if (is_c) c_primary else primary;
+            var odds: [8]Row = undefined;
+            var links: [8]u32 = undefined;
+            var first: [8]Row = undefined;
+            for (0..m) |j| {
+
+                // Read the next eight lanes before new edges overwrite them
+                if (simd and j % 8 == 0) {
+                    inline for (0..8) |k| {
+                        odds[k] = std.mem.readInt(Row, &source[j + k], .little);
+                        const bucket = &buckets[@intCast(odds[k] & bucket_mask)];
+                        links[k] = bucket.*;
+                    }
+                    inline for (0..8) |k| first[k] =
+                        std.mem.readInt(Row, &rows[links[k] -| 1], .little);
+                }
+                const odd = if (simd) odds[j % 8] else std.mem.readInt(Row, &source[j], .little);
+                const y: u32 = @intCast((odd >> (if (is_c) 20 else 19)) & (if (is_c) 2 * n - 1 else n - 1));
+                const head = &buckets[@intCast(odd & bucket_mask)];
+                var link = if (simd) links[j % 8] else head.*;
+
+                var initial = true;
+                while (link != 0) {
+                    const i = link - 1;
+                    const row = if (simd and initial) first[j % 8] else std.mem.readInt(Row, &rows[i], .little);
+                    initial = false;
+                    link = @intCast(row & (n - 1));
+                    if (is_c and !simd and row >> 41 != (odd >> 19) & 1) continue;
+                    const pair = Pair{ i, @intCast(j) };
+                    const z: u32 = @intCast((row >> 20) & (if (is_c) 2 * n - 1 else n - 1));
+                    const degree = if (is_c) 21 else 20;
+                    const product = indexProduct(pair[0], pair[1], degree);
+
+                    const key = y ^ z ^ product;
+
+                    if (color == 1) {
+                        if (simd) {
+                            if (try Runs.probe(runs, &join, &tmp, ctx, side, key, pair)) |result| return result;
+                        } else if (try join.probe(&tmp, ctx, side, key, pair, simd)) |result| return result;
+                    } else {
+                        const table = if (is_c) &tmp.c else &tmp.a;
+                        // Restart before writing any left witnesses if the edges
+                        // would overwrite unread lanes
+                        const unread = (m - 1 - j) * (if (is_c) 6 else 5);
+                        if ((table.used + 1) * 8 + unread > table.rows.len * 8) {
+                            stats.reuse_fallbacks += 1;
+                            return t.search(ctx, side);
+                        }
+                        if (simd and is_c) {
+                            table.rows[table.used] = (@as(u64, key) << 40) | (@as(u64, pair[1]) << 20) | pair[0];
+                            table.used += 1;
+                        } else if (simd and color == 0) {
+                            const count = &runs.offsets[key];
+                            if (count.* == 255) {
+                                stats.reuse_fallbacks += 1;
+                                return t.search(ctx, side);
+                            }
+                            count.* += 1;
+                            table.rows[table.used] = (@as(u64, key) << 40) | (@as(u64, pair[1]) << 20) | pair[0];
+                            table.used += 1;
+                        } else try Edges.insert(table, key, pair);
+                    }
+                }
+            }
+        }
+        if (simd) {
+            if (try join.drainPairs(&tmp, ctx, side)) |result| return result;
+            if (try join.drainRoots(&tmp, ctx, side)) |result| return result;
+        }
+        t.count = tmp.count;
+        return null;
+    }
+
+    // Cache odd lanes at the end of each edge table
+    // Recompute any entries overwritten by new edges
     fn search(t: *Tables, ctx: Context, side: u8) !?[2]Witness {
         t.a.reset();
         t.c.reset();
@@ -285,7 +577,7 @@ pub fn solve(p: Params, challenge: Challenge, workspace: []align(8) u8, max_tria
         for (0..2) |s| {
             const side: u8 = @intCast(s);
             const ctx = Context.init(p, challenge, trial, side);
-            const hit = try tables.search(ctx, side);
+            const hit = try tables.reuse(workspace, ctx, side, stats);
 
             if (hit) |result| {
                 return p.header(challenge) ++ std.mem.toBytes(std.mem.nativeToLittle(u32, trial)) ++
