@@ -26,8 +26,8 @@ const load = (name) =>
   new WebAssembly.Module(
     readFileSync(new URL('../zig-out/web/' + name + '.wasm', import.meta.url)),
   );
-for (const name of ['orbit2-scalar']) {
+for (const name of ['orbit2-simd', 'orbit2-scalar']) {
   const api = new WebAssembly.Instance(load(name)).exports;
   for (const v of vectors) assert.equal(await exercise(api, v), true);
 }
-console.log('Verified scalar WASM proofs.');
+console.log('Verified SIMD and scalar WASM proofs.');
