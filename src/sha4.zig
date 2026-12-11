@@ -93,8 +93,7 @@ inline fn step(out: *State, word: V, i: usize) void {
 }
 
 fn compress(w: *[64]V, start: anytype, comptime expanded: bool) State {
-    if (expanded) return rolling(w, start);
-    const group = 1;
+    const group = if (expanded) 8 else 1;
     for (0..48 / group) |block| {
         inline for (0..group) |offset| {
             const i = 16 + block * group + offset;
@@ -134,25 +133,4 @@ pub fn proofLeaves(prefix: [37]u8, indices: [4]u32, start: *const State) [4][32]
         inline for (0..4) |lane| std.mem.writeInt(u32, result[lane][4 * i ..][0..4], word[lane], .big);
     }
     return result;
-}
-
-const rounds = 16;
-
-fn rolling(w: *[64]V, start: anytype) State {
-    const prepared = @TypeOf(start) != void;
-    var state = if (prepared) start.* else initial();
-    inline for ((if (prepared) 8 else 0)..16) |i| step(&state, w[i], i);
-    var ring = w[0..16].*;
-    for (0..48 / rounds) |block| {
-        inline for (0..rounds) |j| {
-            const a = ring[(j + 1) % 16];
-            const b = ring[(j + 14) % 16];
-            const s0 = rotate(a, 7) ^ rotate(a, 18) ^ (a >> @splat(3));
-            const s1 = rotate(b, 17) ^ rotate(b, 19) ^ (b >> @splat(10));
-            ring[j % 16] +%= s0 +% ring[(j + 9) % 16] +% s1;
-            step(&state, ring[j % 16], 16 + block * rounds + j);
-        }
-    }
-    inline for (iv, 0..) |value, i| state[i] +%= @as(V, @splat(value));
-    return state;
 }
