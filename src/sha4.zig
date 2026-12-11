@@ -85,8 +85,8 @@ inline fn finish(w: *[64]V, comptime len: usize, start: anytype, comptime expand
 inline fn step(out: *State, word: V, i: usize) void {
     const state = out.*;
     const a, const b, const c, const d, const e, const f, const g, const h = state;
-    const choose = (e & f) | (~e & g);
-    const majority = b ^ ((a ^ b) & (b ^ c));
+    const choose = g ^ (e & (f ^ g));
+    const majority = (a & b) ^ (c & (a ^ b));
     const t1 = h +% (rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25)) +% choose +% @as(V, @splat(constants[i])) +% word;
     const t2 = (rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22)) +% majority;
     out.* = .{ t1 +% t2, a, b, c, d +% t1, e, f, g };
