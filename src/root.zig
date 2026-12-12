@@ -70,7 +70,7 @@ const Edges = struct {
     }
 };
 
-const split_waves = 10;
+const split_waves = 8;
 
 const Tables = struct {
     saved: ?*Arm = null,
