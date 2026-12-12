@@ -70,9 +70,11 @@ const Edges = struct {
     }
 };
 
-const split_waves = 8;
+const split_waves = 10;
 
 const Tables = struct {
+    saved: ?*Arm = null,
+
     a: Edges,
     c: Edges,
     primary: []Primary,
@@ -83,6 +85,111 @@ const Tables = struct {
 
     count: u32 = 0,
     c_runs: if (simd) Runs else void = if (simd) undefined else {},
+
+    const Arm = struct {
+        tables: Tables,
+        runs: Runs,
+        b: [][5]u8,
+        ctx: Context,
+
+        fn build(arm: *Arm, t: *Tables, space: []align(8) u8, ctx: Context, side: u8, stats: *Stats) !void {
+            t.saved = arm;
+            defer t.saved = null;
+            _ = try t.reuse(space, ctx, side, stats);
+        }
+
+        // Side zero selects separate output buffers for each worker
+        // The saved context still determines which side to hash
+        fn emit(arm: *Arm, base: usize, span: usize, buffer: []Item) ![]Item {
+            var local = arm.tables;
+            local.items = buffer;
+            var task = Task{ .ctx = arm.ctx, .b = arm.b, .phase = .{ .probe = .{
+                .tables = &local,
+                .runs = arm.runs,
+                .side = 0,
+                .base = base,
+                .span = span,
+            } } };
+
+            const workers = if (parallel) Task.dispatch(&task) else blk: {
+                task.execute(0, 1);
+                break :blk @as(usize, 1);
+            };
+            var used: usize = 0;
+            for (task.results[0..workers], 0..) |res, id| {
+                if (res.overflow) return error.BalanceRetry;
+                const start = id * buffer.len / workers;
+                if (start != used) std.mem.copyForwards(Item, buffer[used..][0..res.count], buffer[start..][0..res.count]);
+                used += res.count;
+            }
+            return buffer[0..used];
+        }
+    };
+
+    const wave = 3 << 14;
+    const scratch_size = 29 * 1048576 + 524288;
+    const right_half = 39 * 1048576 / 64 * 8 / @sizeOf(Item);
+
+    fn publish(t: *Tables, rows: []Item) void {
+        for (rows) |*row| {
+            const head = &t.labels[row.next];
+            row.next = head.*;
+            t.count += 1;
+            head.* = t.count;
+        }
+    }
+
+    fn probeWave(other: *const Tables, rows: []const Item, side: usize) ?[2]Witness {
+        for (rows) |row| {
+            var link = other.labels[row.next];
+            while (link != 0) {
+                const prev = &other.items[link - 1];
+                if (prev.high == row.high) {
+                    var pair: [2]Witness = undefined;
+                    pair[side] = protocol.unpack(&row.indices);
+                    pair[1 - side] = protocol.unpack(&prev.indices);
+                    return pair;
+                }
+                link = prev.next;
+            }
+        }
+        return null;
+    }
+
+    fn balanced(t: *Tables, space: []align(8) u8, p: Params, challenge: Challenge, trial: u32, stats: *Stats) !?[2]Witness {
+        const left = Context.init(p, challenge, trial, 0);
+        const right = Context.init(p, challenge, trial, 1);
+        var a: Arm = undefined;
+        try a.build(t, space, left, 0, stats);
+
+        // Leave the last 212,992 slots for the right side
+        const tail = t.items.len - right_half;
+        const lhs = try a.emit(0, split_waves * wave, t.items[0..tail]);
+        t.publish(lhs);
+        try a.build(t, space, right, 1, stats);
+        // Reuse the edge buffer after buildC copies the edges
+        const scratch = std.mem.bytesAsSlice(Item, space[0 .. right_half * @sizeOf(Item)]);
+        var counts: [2]usize = .{ 0, 0 };
+        for (0..16) |i| {
+            const half = i / 8;
+            const dest = if (half == 0) t.items[tail..] else scratch;
+            const rows = try a.emit(i * wave, wave, dest[counts[half]..]);
+            if (probeWave(t, rows, 1)) |hit| return hit;
+            counts[half] += rows.len;
+        }
+        // Index the right side and check the rest of the left side against it
+        @memset(t.labels, 0);
+        t.count = 0;
+        @memcpy(t.items[0..counts[0]], t.items[tail..][0..counts[0]]);
+        @memcpy(t.items[counts[0]..][0..counts[1]], scratch[0..counts[1]]);
+        t.publish(t.items[0 .. counts[0] + counts[1]]);
+        try a.build(t, space, left, 0, stats);
+        for (split_waves..16) |i| {
+            const rows = try a.emit(i * wave, wave, scratch);
+            if (probeWave(t, rows, 0)) |hit| return hit;
+        }
+        return null;
+    }
 
     fn init(allocator: std.mem.Allocator, n: usize) !Tables {
         const a = try allocator.alloc(u64, n / 32 * 39);
@@ -313,6 +420,223 @@ const Tables = struct {
         }
     };
 
+    const Task = struct {
+        const m = 3 << 18;
+        // Store input at the back so the edge list can grow from the front
+        const parts = 12;
+        const Section = struct {
+            dest: []u64,
+            heads: []const u32,
+            primary: []const u8,
+            is_c: bool,
+        };
+
+        fn generate(job: *Task, section: Section, comptime is_c: bool) !void {
+            const Row = if (is_c) u48 else u40;
+            const bytes = @sizeOf([@bitSizeOf(Row) / 8]u8);
+            const rows = std.mem.bytesAsSlice([bytes]u8, section.primary);
+            const length = m / parts;
+            const capacity = section.dest.len / parts;
+            const mask = if (is_c) 0xfffff else 0x7ffff;
+            const shift = if (is_c) 20 else 19;
+            const secondary = if (is_c) 0x1fffff else 0xfffff;
+            while (true) {
+                const part = job.claim();
+                if (part >= parts) break;
+                const out = section.dest[part * capacity ..][0..capacity];
+                const raw = std.mem.sliceAsBytes(out);
+                const source = std.mem.bytesAsSlice([bytes]u8, raw[raw.len - length * bytes ..]);
+                var used: usize = 0;
+                var j: usize = 0;
+                while (j < length) : (j += 8) {
+                    var odds: [8]Row = undefined;
+                    var links: [8]u32 = undefined;
+                    var first: [8]Row = undefined;
+                    inline for (0..8) |k| {
+                        odds[k] = std.mem.readInt(Row, &source[j + k], .little);
+                        links[k] = section.heads[@intCast(odds[k] & mask)];
+                    }
+                    inline for (0..8) |k| first[k] = std.mem.readInt(Row, &rows[links[k] -| 1], .little);
+                    for (0..8) |k| {
+                        var link = links[k];
+                        var row = first[k];
+                        const y: u32 = @intCast((odds[k] >> shift) & secondary);
+                        const index: u32 = @intCast(part * length + j + k);
+                        while (link != 0) {
+                            if ((used + 1) * 8 + (length - j - 8) * bytes > raw.len) return error.BalanceRetry;
+                            const i = link - 1;
+                            const z: u32 = @intCast((row >> 20) & secondary);
+                            const key = y ^ z ^ indexProduct(i, index, if (is_c) 21 else 20);
+                            out[used] = (@as(u64, key) << 40) | (@as(u64, index) << 20) | i;
+                            used += 1;
+                            link = @intCast(row & 0xfffff);
+                            if (link != 0) row = std.mem.readInt(Row, &rows[link - 1], .little);
+                        }
+                    }
+                }
+                job.counts[part] = used;
+            }
+        }
+
+        fn sections(ctx: Context, b: [][5]u8, table: *Edges, heads: []const u32, primary: []const u8, comptime is_c: bool, offsets: []u8) !void {
+            const bytes = if (is_c) 6 else 5;
+            const raw = std.mem.sliceAsBytes(table.rows);
+            const size = raw.len / parts;
+            const stride = m / parts * bytes;
+            // Move odd lanes in order before helpers read them
+            for (0..parts - 1) |i| {
+                const src = raw.len - (parts - i) * stride;
+                std.mem.copyForwards(u8, raw[(i + 1) * size - stride ..][0..stride], raw[src..][0..stride]);
+            }
+            var task = Task{ .ctx = ctx, .b = b, .phase = .{ .section = .{ .dest = table.rows, .heads = heads, .primary = primary, .is_c = is_c } } };
+            const workers = Task.dispatch(&task);
+            for (task.results[0..workers]) |res| if (res.overflow) return error.BalanceRetry;
+            var total: usize = 0;
+            for (task.counts[0..parts], 0..) |count, i| {
+                const start = i * (table.rows.len / parts);
+                const source = table.rows[start..][0..count];
+                if (!is_c) {
+                    for (source, 0..) |row, j| {
+                        const slot = &offsets[@intCast(row >> 40)];
+                        if (slot.* == 255) return error.BalanceRetry;
+                        slot.* += 1;
+                        table.rows[total + j] = row;
+                    }
+                } else if (start != total) std.mem.copyForwards(u64, table.rows[total..][0..count], source);
+                total += count;
+            }
+            table.used = total;
+        }
+
+        const Result = struct {
+            hit: ?[2]Witness = null,
+            overflow: bool = false,
+            count: usize = 0,
+        };
+        ctx: Context,
+        b: [][5]u8,
+
+        phase: union(enum) {
+            section: Section,
+            finalize: struct { scratch: []align(8) u8, input: []const u64, heads: []u32, output: *?Runs },
+            leaves: struct { a: [][5]u8, even: [][6]u8, odd: [][6]u8 },
+            probe: struct { tables: *const Tables, runs: Runs, side: u8, base: usize, span: usize },
+        },
+
+        results: [4]Result = undefined,
+        next: usize = 0,
+        counts: [64]usize = undefined,
+
+        fn claim(job: *Task) usize {
+            return @atomicRmw(usize, &job.next, .Add, 1, .monotonic);
+        }
+
+        // Each helper has its own stack and result slot
+        // Wait for all helpers before reading their results
+        extern "env" fn dispatch(task: *Task) usize;
+
+        fn execute(job: *Task, id: usize, workers: usize) void {
+            const result = &job.results[id];
+            result.* = .{};
+            const state = @import("sha4.zig").prepare(job.ctx.prefix);
+            switch (job.phase) {
+                .section => |section| {
+                    if (section.is_c) {
+                        job.generate(section, true) catch {
+                            result.overflow = true;
+                        };
+                    } else {
+                        job.generate(section, false) catch {
+                            result.overflow = true;
+                        };
+                    }
+                },
+                .finalize => |f| {
+                    if (id == 0) {
+                        f.output.* = Runs.buildC(f.scratch, f.input);
+                    } else if (id == 1) {
+                        @memset(f.heads, 0);
+                        for (job.b[0..m], 0..) |*row, i| {
+                            const x = std.mem.readInt(u40, row, .little);
+                            const h = &f.heads[@intCast(x & 0x7ffff)];
+                            std.mem.writeInt(u40, row, h.* | ((x >> 19) << 20), .little);
+                            h.* = @intCast(i + 1);
+                        }
+                    }
+                },
+                .leaves => |out| {
+                    while (true) {
+                        const block = job.claim();
+                        const size = 4096;
+                        if (block >= m / size) break;
+                        var index = size * block;
+                        while (index < (block + 1) * size) : (index += 4) {
+                            const batch = @import("sha4.zig").leavesFrom(job.ctx.prefix, @intCast(index), &state, true);
+                            for (batch, 0..) |d, k| {
+                                const i = index + k;
+                                out.a[i] = d[0..5].*;
+                                out.a[m + i] = d[5..10].*;
+                                job.b[i] = d[10..15].*;
+                                job.b[m + i] = d[15..20].*;
+                                const even = job.ctx.decode(d, 4);
+                                const odd = job.ctx.decode(d, 5);
+                                std.mem.writeInt(u48, &out.even[i], even.x | (@as(u48, even.y) << 20), .little);
+                                std.mem.writeInt(u48, &out.odd[i], odd.x | (@as(u48, odd.y) << 20), .little);
+                            }
+                        }
+                    }
+                },
+                .probe => |p| {
+                    var local = p.tables.*;
+                    if (p.side == 0) {
+                        const rows = local.items;
+                        local.items = rows[id * rows.len / workers .. (id + 1) * rows.len / workers];
+                        local.defer_links = true;
+                        local.count = 0;
+                    }
+                    const length = p.span / workers;
+                    const first = p.base + id * length;
+                    result.hit = job.probe(&local, &state, first, first + length) catch {
+                        result.overflow = true;
+                        return;
+                    };
+                    result.count = local.count;
+                },
+            }
+        }
+
+        fn probe(job: *const Task, t: *Tables, state: *const @import("sha4.zig").State, first: usize, end: usize) !?[2]Witness {
+            const p = job.phase.probe;
+            var join = Join{ .start = if (simd) state else {} };
+            var j = first;
+            while (j < end) : (j += 8) {
+                var odds: [8]u40 = undefined;
+                var links: [8]u32 = undefined;
+                var rows: [8]u40 = undefined;
+                inline for (0..8) |k| {
+                    odds[k] = std.mem.readInt(u40, &job.b[m + j + k], .little);
+                    links[k] = t.heads[@intCast(odds[k] & 0x7ffff)];
+                }
+                inline for (0..8) |k| rows[k] = std.mem.readInt(u40, &job.b[links[k] -| 1], .little);
+                for (0..8) |k| {
+                    var link = links[k];
+                    var row = rows[k];
+                    const y: u32 = @intCast((odds[k] >> 19) & 0xfffff);
+                    while (link != 0) {
+                        const pair = Pair{ link - 1, @intCast(j + k) };
+                        const key = y ^ @as(u32, @intCast(row >> 20)) ^ indexProduct(pair[0], pair[1], 20);
+
+                        if (try p.runs.probe(&join, t, job.ctx, p.side, key, pair)) |found| return found;
+                        link = @intCast(row & 0xfffff);
+                        if (link != 0) row = std.mem.readInt(u40, &job.b[link - 1], .little);
+                    }
+                }
+            }
+            if (try join.drainPairs(t, job.ctx, p.side)) |found| return found;
+            return join.drainRoots(t, job.ctx, p.side);
+        }
+    };
+
     // Keep the last 11 MiB for left witnesses and reuse the rest on both sides
     fn reuse(t: *Tables, workspace: []align(8) u8, ctx: Context, side: u8, stats: *Stats) !?[2]Witness {
         const n = 1 << 20;
@@ -362,7 +686,16 @@ const Tables = struct {
         const state = if (simd) @import("sha4.zig").prepare(ctx.prefix) else {};
         const start_state = if (simd) &state else {};
         var batch: [4][32]u8 = undefined;
-        for (0..m) |i| {
+        if (parallel) {
+            var task = Task{ .ctx = ctx, .b = b_raw, .phase = .{ .leaves = .{ .a = a_raw, .even = c_primary, .odd = c_odd } } };
+            _ = Task.dispatch(&task);
+            for (c_primary, 0..) |*row, i| {
+                const raw = std.mem.readInt(u48, row, .little);
+                const head = &c_heads[@intCast(raw & (n - 1))];
+                std.mem.writeInt(u48, row, (raw & ~@as(u48, n - 1)) | head.*, .little);
+                head.* = @intCast(i + 1);
+            }
+        } else for (0..m) |i| {
             if (simd and i % 4 == 0) batch = @import("sha4.zig").leavesFrom(ctx.prefix, @intCast(i), start_state, simd);
 
             const d = if (simd) batch[i % 4] else ctx.leafDigest(@intCast(i));
@@ -385,18 +718,31 @@ const Tables = struct {
             const is_c = color == 2;
             if (simd and color == 0) tmp.a.reset();
 
+            var built_b = false;
             if (simd and color == 1) {
                 // Keep the last 128 KiB free for the prefix array
                 if (tmp.a.used > tmp.a.rows.len - n / 64 or !Runs.build(runs, tmp.a.rows[0..tmp.a.used])) {
                     stats.reuse_fallbacks += 1;
+                    if (t.saved != null) return error.BalanceRetry;
                     return t.search(ctx, side);
                 }
                 const raw_edges = std.mem.sliceAsBytes(tmp.a.rows);
                 if (simd) {
                     const cut = raw_edges.len - n / 8 - 2 * n;
 
-                    tmp.c_runs = Runs.buildC(raw_edges[0..cut], tmp.c.rows[0..tmp.c.used]) orelse {
+                    if (parallel and t.saved != null) {
+                        var output: ?Runs = null;
+                        var task = Task{ .ctx = ctx, .b = b_raw, .phase = .{ .finalize = .{
+                            .scratch = raw_edges[0..cut],
+                            .input = tmp.c.rows[0..tmp.c.used],
+                            .heads = std.mem.bytesAsSlice(u32, raw_edges)[cut / 4 ..][0 .. n / 2],
+                            .output = &output,
+                        } } };
+                        built_b = Task.dispatch(&task) >= 2;
+                        tmp.c_runs = output orelse return error.BalanceRetry;
+                    } else tmp.c_runs = Runs.buildC(raw_edges[0..cut], tmp.c.rows[0..tmp.c.used]) orelse {
                         stats.reuse_fallbacks += 1;
+                        if (t.saved != null) return error.BalanceRetry;
                         return t.search(ctx, side);
                     };
                     tmp.heads = std.mem.bytesAsSlice(u32, raw_edges)[cut / 4 ..][0 .. n / 2];
@@ -406,7 +752,7 @@ const Tables = struct {
             const bucket_mask = if (simd and is_c) n - 1 else n / 2 - 1;
             const raw = if (color == 0) a_raw else b_raw;
             const primary = if (color == 0) a_primary else b_raw[0..m];
-            if (!is_c) {
+            if (!is_c and !built_b) {
                 @memset(tmp.heads, 0);
                 // Replace each left B entry with a 20-bit link and a 20-bit value in place
                 for (0..m) |i| {
@@ -416,69 +762,123 @@ const Tables = struct {
                     h.* = @intCast(i + 1);
                 }
             }
-            const Row = if (is_c) u48 else u40;
-            const source = if (is_c) c_odd else raw[m..];
-            const rows = if (is_c) c_primary else primary;
-            var odds: [8]Row = undefined;
-            var links: [8]u32 = undefined;
-            var first: [8]Row = undefined;
-            for (0..m) |j| {
-
-                // Read the next eight lanes before new edges overwrite them
-                if (simd and j % 8 == 0) {
-                    inline for (0..8) |k| {
-                        odds[k] = std.mem.readInt(Row, &source[j + k], .little);
-                        const bucket = &buckets[@intCast(odds[k] & bucket_mask)];
-                        links[k] = bucket.*;
-                    }
-                    inline for (0..8) |k| first[k] =
-                        std.mem.readInt(Row, &rows[links[k] -| 1], .little);
+            if (color == 1 and simd) {
+                if (t.saved) |arm| {
+                    tmp.saved = null;
+                    arm.* = .{ .tables = tmp, .runs = runs, .b = b_raw, .ctx = ctx };
+                    return null;
                 }
-                const odd = if (simd) odds[j % 8] else std.mem.readInt(Row, &source[j], .little);
-                const y: u32 = @intCast((odd >> (if (is_c) 20 else 19)) & (if (is_c) 2 * n - 1 else n - 1));
-                const head = &buckets[@intCast(odd & bucket_mask)];
-                var link = if (simd) links[j % 8] else head.*;
-
-                var initial = true;
-                while (link != 0) {
-                    const i = link - 1;
-                    const row = if (simd and initial) first[j % 8] else std.mem.readInt(Row, &rows[i], .little);
-                    initial = false;
-                    link = @intCast(row & (n - 1));
-                    if (is_c and !simd and row >> 41 != (odd >> 19) & 1) continue;
-                    const pair = Pair{ i, @intCast(j) };
-                    const z: u32 = @intCast((row >> 20) & (if (is_c) 2 * n - 1 else n - 1));
-                    const degree = if (is_c) 21 else 20;
-                    const product = indexProduct(pair[0], pair[1], degree);
-
-                    const key = y ^ z ^ product;
-
-                    if (color == 1) {
-                        if (simd) {
-                            if (try Runs.probe(runs, &join, &tmp, ctx, side, key, pair)) |result| return result;
-                        } else if (try join.probe(&tmp, ctx, side, key, pair, simd)) |result| return result;
-                    } else {
-                        const table = if (is_c) &tmp.c else &tmp.a;
-                        // Restart before writing any left witnesses if the edges
-                        // would overwrite unread lanes
-                        const unread = (m - 1 - j) * (if (is_c) 6 else 5);
-                        if ((table.used + 1) * 8 + unread > table.rows.len * 8) {
-                            stats.reuse_fallbacks += 1;
-                            return t.search(ctx, side);
+            }
+            if (parallel and color == 1) {
+                // Check the right side in batches so we can stop at the first match
+                const span: usize = if (side == 0) m else 3 << 14;
+                var base: usize = 0;
+                while (base < m) : (base += span) {
+                    var task = Task{ .ctx = ctx, .b = b_raw, .phase = .{ .probe = .{ .tables = &tmp, .runs = runs, .side = side, .base = base, .span = span } } };
+                    const workers = Task.dispatch(&task);
+                    var hit: ?[2]Witness = null;
+                    var overflow = false;
+                    for (task.results[0..workers]) |res| {
+                        if (hit == null) hit = res.hit;
+                        overflow = overflow or res.overflow;
+                    }
+                    if (overflow) {
+                        stats.reuse_fallbacks += 1;
+                        if (t.saved != null) return error.BalanceRetry;
+                        return t.search(ctx, side);
+                    }
+                    if (side == 0) {
+                        for (task.results[0..workers], 0..) |res, id| {
+                            const first = id * t.items.len / workers;
+                            for (t.items[first..][0..res.count], first..) |*item, i| {
+                                const head = &t.labels[item.next];
+                                item.next = head.*;
+                                head.* = @intCast(i + 1);
+                            }
+                            t.count += @intCast(res.count);
                         }
-                        if (simd and is_c) {
-                            table.rows[table.used] = (@as(u64, key) << 40) | (@as(u64, pair[1]) << 20) | pair[0];
-                            table.used += 1;
-                        } else if (simd and color == 0) {
-                            const count = &runs.offsets[key];
-                            if (count.* == 255) {
+                    }
+                    if (hit != null) return hit;
+                }
+                return null;
+            }
+
+            serial_edges: {
+                if (comptime parallel and color != 1) {
+                    if (t.saved != null) {
+                        const table = if (is_c) &tmp.c else &tmp.a;
+                        const lanes = if (is_c) std.mem.sliceAsBytes(c_primary) else std.mem.sliceAsBytes(a_primary);
+                        try Task.sections(ctx, b_raw, table, buckets, lanes, is_c, runs.offsets);
+
+                        break :serial_edges;
+                    }
+                }
+                const Row = if (is_c) u48 else u40;
+                const source = if (is_c) c_odd else raw[m..];
+                const rows = if (is_c) c_primary else primary;
+                var odds: [8]Row = undefined;
+                var links: [8]u32 = undefined;
+                var first: [8]Row = undefined;
+                for (0..m) |j| {
+
+                    // Read the next eight lanes before new edges overwrite them
+                    if (simd and j % 8 == 0) {
+                        inline for (0..8) |k| {
+                            odds[k] = std.mem.readInt(Row, &source[j + k], .little);
+                            const bucket = &buckets[@intCast(odds[k] & bucket_mask)];
+                            links[k] = bucket.*;
+                        }
+                        inline for (0..8) |k| first[k] =
+                            std.mem.readInt(Row, &rows[links[k] -| 1], .little);
+                    }
+                    const odd = if (simd) odds[j % 8] else std.mem.readInt(Row, &source[j], .little);
+                    const y: u32 = @intCast((odd >> (if (is_c) 20 else 19)) & (if (is_c) 2 * n - 1 else n - 1));
+                    const head = &buckets[@intCast(odd & bucket_mask)];
+                    var link = if (simd) links[j % 8] else head.*;
+
+                    var initial = true;
+                    while (link != 0) {
+                        const i = link - 1;
+                        const row = if (simd and initial) first[j % 8] else std.mem.readInt(Row, &rows[i], .little);
+                        initial = false;
+                        link = @intCast(row & (n - 1));
+                        if (is_c and !simd and row >> 41 != (odd >> 19) & 1) continue;
+                        const pair = Pair{ i, @intCast(j) };
+                        const z: u32 = @intCast((row >> 20) & (if (is_c) 2 * n - 1 else n - 1));
+                        const degree = if (is_c) 21 else 20;
+                        const product = indexProduct(pair[0], pair[1], degree);
+
+                        const key = y ^ z ^ product;
+
+                        if (color == 1) {
+                            if (simd) {
+                                if (try Runs.probe(runs, &join, &tmp, ctx, side, key, pair)) |result| return result;
+                            } else if (try join.probe(&tmp, ctx, side, key, pair, simd)) |result| return result;
+                        } else {
+                            const table = if (is_c) &tmp.c else &tmp.a;
+                            // Restart before writing any left witnesses if the edges
+                            // would overwrite unread lanes
+                            const unread = (m - 1 - j) * (if (is_c) 6 else 5);
+                            if ((table.used + 1) * 8 + unread > table.rows.len * 8) {
                                 stats.reuse_fallbacks += 1;
+                                if (t.saved != null) return error.BalanceRetry;
                                 return t.search(ctx, side);
                             }
-                            count.* += 1;
-                            table.rows[table.used] = (@as(u64, key) << 40) | (@as(u64, pair[1]) << 20) | pair[0];
-                            table.used += 1;
-                        } else try Edges.insert(table, key, pair);
+                            if (simd and is_c) {
+                                table.rows[table.used] = (@as(u64, key) << 40) | (@as(u64, pair[1]) << 20) | pair[0];
+                                table.used += 1;
+                            } else if (simd and color == 0) {
+                                const count = &runs.offsets[key];
+                                if (count.* == 255) {
+                                    stats.reuse_fallbacks += 1;
+                                    if (t.saved != null) return error.BalanceRetry;
+                                    return t.search(ctx, side);
+                                }
+                                count.* += 1;
+                                table.rows[table.used] = (@as(u64, key) << 40) | (@as(u64, pair[1]) << 20) | pair[0];
+                                table.used += 1;
+                            } else try Edges.insert(table, key, pair);
+                        }
                     }
                 }
             }
@@ -574,6 +974,20 @@ pub fn solve(p: Params, challenge: Challenge, workspace: []align(8) u8, max_tria
 
         @memset(tables.labels, 0);
         tables.count = 0;
+        if (simd) {
+            var retry = false;
+            const hit = tables.balanced(workspace, p, challenge, trial, stats) catch |err| blk: {
+                if (err != error.BalanceRetry and err != error.RootCapacity) return err;
+                retry = true;
+                stats.reuse_fallbacks += 1;
+                break :blk null;
+            };
+            if (hit) |result| return p.header(challenge) ++ std.mem.toBytes(std.mem.nativeToLittle(u32, trial)) ++
+                protocol.pack(result[0]) ++ protocol.pack(result[1]);
+            if (!retry) continue;
+            @memset(tables.labels, 0);
+            tables.count = 0;
+        }
         for (0..2) |s| {
             const side: u8 = @intCast(s);
             const ctx = Context.init(p, challenge, trial, side);
