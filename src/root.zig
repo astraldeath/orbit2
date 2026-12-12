@@ -111,6 +111,10 @@ const Tables = struct {
                 .span = span,
             } } };
 
+            if (parallel) {
+                task.chunks = if (span == wave) (if (buffer.len < 36000) 8 else 16) else 64;
+                std.debug.assert(span % (8 * task.chunks) == 0);
+            }
             const workers = if (parallel) Task.dispatch(&task) else blk: {
                 task.execute(0, 1);
                 break :blk @as(usize, 1);
@@ -118,9 +122,19 @@ const Tables = struct {
             var used: usize = 0;
             for (task.results[0..workers], 0..) |res, id| {
                 if (res.overflow) return error.BalanceRetry;
+
+                if (parallel) continue;
                 const start = id * buffer.len / workers;
                 if (start != used) std.mem.copyForwards(Item, buffer[used..][0..res.count], buffer[start..][0..res.count]);
                 used += res.count;
+            }
+
+            // Merge in input order so worker timing cannot change the proof
+            // Writes stay behind the next unread slice
+            for (task.counts[0..task.chunks], 0..) |count, k| {
+                const start = k * buffer.len / task.chunks;
+                if (start != used) std.mem.copyForwards(Item, buffer[used..][0..count], buffer[start..][0..count]);
+                used += count;
             }
             return buffer[0..used];
         }
@@ -525,6 +539,7 @@ const Tables = struct {
 
         results: [4]Result = undefined,
         next: usize = 0,
+        chunks: usize = 0,
         counts: [64]usize = undefined,
 
         fn claim(job: *Task) usize {
@@ -588,6 +603,24 @@ const Tables = struct {
                 },
                 .probe => |p| {
                     var local = p.tables.*;
+                    if (job.chunks != 0) {
+                        const rows = local.items;
+                        const stride = p.span / job.chunks;
+                        local.defer_links = true;
+                        while (true) {
+                            const k = job.claim();
+                            if (k >= job.chunks) break;
+                            local.items = rows[k * rows.len / job.chunks .. (k + 1) * rows.len / job.chunks];
+                            local.count = 0;
+                            const start = p.base + k * stride;
+                            _ = job.probe(&local, &state, start, start + stride) catch {
+                                result.overflow = true;
+                                return;
+                            };
+                            job.counts[k] = local.count;
+                        }
+                        return;
+                    }
                     if (p.side == 0) {
                         const rows = local.items;
                         local.items = rows[id * rows.len / workers .. (id + 1) * rows.len / workers];
