@@ -16,8 +16,10 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) });
     b.step("test", "Test the native verifier").dependOn(&b.addRunArtifact(tests).step);
-    b.installFile("browser/verify.js", "web/verify.js");
-    inline for (.{ "combined", "indexed" }, .{ "orbit2-simd", "orbit2-scalar" }) |layout, name| {
+    for ([_][]const u8{ "verify.js", "helper.mjs", "team.mjs" }) |name| {
+        b.installFile(b.fmt("browser/{s}", .{name}), b.fmt("web/{s}", .{name}));
+    }
+    inline for (.{ "parallel", "combined", "indexed" }, .{ "orbit2", "orbit2-simd", "orbit2-scalar" }) |layout, name| {
         const shared = comptime std.mem.eql(u8, layout, "parallel");
         const scalar = comptime std.mem.eql(u8, layout, "indexed");
         const options = b.addOptions();

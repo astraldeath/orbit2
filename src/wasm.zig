@@ -1,5 +1,16 @@
 const std = @import("std");
 const pow = @import("root.zig");
+const layout = @import("wasm_options").layout;
+
+comptime {
+    if (std.mem.eql(u8, layout, "parallel")) @export(&runTask, .{ .name = "runTask" });
+}
+
+fn runTask(ptr: usize, id: usize, workers: usize) callconv(.c) void {
+    if (workers < 1 or workers > 4 or id >= workers) @trap();
+    pow.runTask(ptr, id, workers);
+}
+
 var challenge: pow.Challenge = undefined;
 var proof: pow.Proof = undefined;
 var stats: pow.Stats = .{};

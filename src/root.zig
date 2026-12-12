@@ -3,7 +3,7 @@ const std = @import("std");
 
 const builtin = @import("builtin");
 const simd = builtin.cpu.arch == .wasm32 and std.Target.wasm.featureSetHas(builtin.cpu.features, .simd128);
-const parallel = false;
+const parallel = builtin.cpu.arch == .wasm32 and std.mem.eql(u8, @import("wasm_options").layout, "parallel");
 
 const protocol = @import("protocol.zig");
 pub const Params = protocol.Params;
@@ -961,6 +961,13 @@ pub fn requiredMemory(p: Params) !usize {
 
     return (n / 32 * 39 * 2) * @sizeOf(u64) + (n + n / 8) * @sizeOf(u32) +
         n / 4 * 3 * @sizeOf(Primary) + n / 16 * 7 * @sizeOf(Item);
+}
+
+/// The task pointer is valid only until dispatch returns
+pub fn runTask(address: usize, id: usize, workers: usize) void {
+    if (!parallel) @compileError("only available in the shared-memory module");
+    const task: *Tables.Task = @ptrFromInt(address);
+    task.execute(id, workers);
 }
 
 pub fn solve(p: Params, challenge: Challenge, workspace: []align(8) u8, max_trials: u32, stats: *Stats) !Proof {

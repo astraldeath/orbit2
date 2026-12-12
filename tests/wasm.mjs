@@ -1,5 +1,7 @@
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { team, assist } from '../zig-out/web/team.mjs';
 import { verify } from '../zig-out/web/verify.js';
 
 function exercise(api, vector) {
@@ -21,13 +23,30 @@ function exercise(api, vector) {
   return verify({ algorithm: 'O160', width: 20, extra: 0, challenge }, proof);
 }
 
-const vectors = JSON.parse(readFileSync(new URL('vectors.json', import.meta.url)));
-const load = (name) =>
-  new WebAssembly.Module(
-    readFileSync(new URL('../zig-out/web/' + name + '.wasm', import.meta.url)),
-  );
-for (const name of ['orbit2-simd', 'orbit2-scalar']) {
-  const api = new WebAssembly.Instance(load(name)).exports;
-  for (const v of vectors) assert.equal(await exercise(api, v), true);
+if (!isMainThread) {
+  assist(workerData, () => parentPort.postMessage('ready'));
+} else {
+  const vectors = JSON.parse(readFileSync(new URL('vectors.json', import.meta.url)));
+  const load = (name) =>
+    new WebAssembly.Module(
+      readFileSync(new URL('../zig-out/web/' + name + '.wasm', import.meta.url)),
+    );
+  for (const n of [2, 3, 4]) {
+    const pool = await team(load('orbit2'), n, (data, ready, error) => {
+      const worker = new Worker(new URL(import.meta.url), { workerData: data });
+      worker.once('message', ready);
+      worker.once('error', error);
+      return worker;
+    });
+    try {
+      for (const v of vectors) assert.equal(await exercise(pool.api, v), true);
+    } finally {
+      pool.close();
+    }
+  }
+  for (const name of ['orbit2-simd', 'orbit2-scalar']) {
+    const api = new WebAssembly.Instance(load(name)).exports;
+    for (const v of vectors) assert.equal(await exercise(api, v), true);
+  }
+  console.log('Verified scalar, SIMD and shared WASM proofs.');
 }
-console.log('Verified SIMD and scalar WASM proofs.');
