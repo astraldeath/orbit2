@@ -75,9 +75,22 @@ export function browserTeam(module, size) {
     throw new Error('Shared memory requires cross-origin isolation');
   return team(module, size, (data, ready, error) => {
     const w = new Worker(new URL('./helper.mjs', import.meta.url), { type: 'module' });
-    w.onmessage = ready;
-    w.onerror = (event) => error(new Error(event.message || 'Helper failed'));
-    w.postMessage(data);
+    w.onmessage = (event) => {
+      // Only handle startup errors here
+      w.onerror = null;
+      ready(event);
+    };
+    w.onerror = (event) => {
+      event.preventDefault();
+      error(new Error(event.message || 'Helper failed'));
+    };
+    try {
+      w.postMessage(data);
+    } catch (e) {
+      // The team cannot stop this worker if spawn throws
+      w.terminate();
+      throw e;
+    }
     return w;
   });
 }
