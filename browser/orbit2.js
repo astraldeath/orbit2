@@ -81,13 +81,17 @@ export class Client {
       };
       const abort = () => fail(signal?.reason ?? new DOMException('Solve cancelled', 'AbortError'));
       const timeout = () => fail(new DOMException('Solve timed out', 'TimeoutError'));
-      const timer = setTimeout(timeout, timeoutMs);
+      const remaining = timeoutMs - (performance.now() - start);
+      const timer = setTimeout(timeout, Math.max(0, Math.ceil(remaining)));
+      if (remaining <= 0) return timeout();
       this.cancel = abort;
       signal?.addEventListener('abort', abort, { once: true });
       worker.onerror = (e) => fail(new Error(e.message || 'Worker failed to load'));
       worker.onmessageerror = () => fail(new Error('Worker message failed'));
       worker.onmessage = ({ data }) => {
+        // A queued reply can arrive after the deadline but before the timer runs
         const totalMs = performance.now() - start;
+        if (totalMs >= timeoutMs) return timeout();
         if (data.error) return fail(new Error(data.error));
         clean();
         if (!this.#idleMs) this.dispose();
