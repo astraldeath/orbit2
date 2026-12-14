@@ -3,7 +3,7 @@ import { tags, verify, checkPuzzle } from './verify.js';
 
 let active;
 let simdUnavailable = false;
-let parallelUnavailable = false;
+let parallelUnavailable = null;
 class MissingModule extends Error {}
 async function load(engine, workers = 1) {
   const response = await fetch(
@@ -67,13 +67,14 @@ self.onmessage = async ({ data: p }) => {
         try {
           active = await load(engine, workers);
           workspaceBytes = reserve(active.api, args);
-          parallelUnavailable = false;
+          parallelUnavailable = null;
         } catch (e) {
+          const stage = active ? 'workspace' : 'startup';
           active?.close?.();
           active = undefined;
           if (!p.automatic) throw e;
           // Retry only during setup to keep the trial limit intact
-          parallelUnavailable = true;
+          parallelUnavailable = stage;
           workers = 1;
         }
       }
@@ -117,6 +118,7 @@ self.onmessage = async ({ data: p }) => {
       trials: new DataView(proof.buffer).getUint32(38, true) + 1,
       workers,
       parallelFallback: workers !== p.workers,
+      parallelFailureStage: workers !== p.workers ? parallelUnavailable : null,
       simdFallback: !p.scalar && active.engine === 'Scalar',
       warm,
       engine: active.engine,
