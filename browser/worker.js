@@ -59,14 +59,18 @@ self.onmessage = async ({ data: p }) => {
       workers > 1 ? 'SIMD x ' + workers : p.scalar || simdUnavailable ? 'Scalar' : 'SIMD';
     const warm = active?.engine === engine;
     const args = [tags[p.algorithm], p.width, p.extra];
+    let workspaceBytes;
     if (!warm) {
       active?.close?.();
       active = undefined;
       if (workers > 1) {
         try {
           active = await load(engine, workers);
+          workspaceBytes = reserve(active.api, args);
           parallelUnavailable = false;
         } catch (e) {
+          active?.close?.();
+          active = undefined;
           if (!p.automatic) throw e;
           // Retry only during setup to keep the trial limit intact
           parallelUnavailable = true;
@@ -89,7 +93,7 @@ self.onmessage = async ({ data: p }) => {
       }
     }
     const m = active.api;
-    const workspaceBytes = reserve(m, args);
+    workspaceBytes ??= reserve(m, args);
     new Uint8Array(m.memory.buffer, m.challengePtr(), 32).set(p.challenge);
     const ready = performance.now();
     const status = m.solve(...args, p.trialLimit);
