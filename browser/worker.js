@@ -4,6 +4,7 @@ import { tags, verify, checkPuzzle } from './verify.js';
 let active;
 let simdUnavailable = false;
 let parallelUnavailable = false;
+class MissingModule extends Error {}
 async function load(engine, workers = 1) {
   const response = await fetch(
     workers > 1
@@ -12,6 +13,8 @@ async function load(engine, workers = 1) {
         ? './orbit2-simd.wasm'
         : './orbit2-scalar.wasm',
   );
+  if (response.status === 404 || response.status === 410)
+    throw new MissingModule('Missing WASM (' + response.status + ')');
   if (!response.ok) throw new Error('Could not load WASM (' + response.status + ')');
   const bytes = await response.arrayBuffer();
   const [digest, module] = await Promise.all([
@@ -75,7 +78,11 @@ self.onmessage = async ({ data: p }) => {
         try {
           active = await load(serial);
         } catch (e) {
-          if (serial !== 'SIMD' || !(e instanceof WebAssembly.CompileError)) throw e;
+          if (
+            serial !== 'SIMD' ||
+            !(e instanceof WebAssembly.CompileError || e instanceof MissingModule)
+          )
+            throw e;
           active = await load('Scalar');
           simdUnavailable = true;
         }
