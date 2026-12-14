@@ -2,6 +2,7 @@ import { browserTeam } from './team.mjs';
 import { tags, verify, checkPuzzle } from './verify.js';
 
 let active;
+let simdUnavailable = false;
 let parallelUnavailable = false;
 async function load(engine, workers = 1) {
   const response = await fetch(
@@ -52,7 +53,7 @@ self.onmessage = async ({ data: p }) => {
       throw new RangeError('Invalid solve limits');
     let workers = p.automatic && parallelUnavailable ? 1 : p.workers;
     const engine =
-      workers > 1 ? 'SIMD x ' + workers : p.scalar ? 'Scalar' : 'SIMD';
+      workers > 1 ? 'SIMD x ' + workers : p.scalar || simdUnavailable ? 'Scalar' : 'SIMD';
     const warm = active?.engine === engine;
     const args = [tags[p.algorithm], p.width, p.extra];
     if (!warm) {
@@ -70,12 +71,13 @@ self.onmessage = async ({ data: p }) => {
         }
       }
       if (workers === 1) {
-        const serial = p.scalar ? 'Scalar' : 'SIMD';
+        const serial = p.scalar || simdUnavailable ? 'Scalar' : 'SIMD';
         try {
           active = await load(serial);
         } catch (e) {
           if (serial !== 'SIMD' || !(e instanceof WebAssembly.CompileError)) throw e;
           active = await load('Scalar');
+          simdUnavailable = true;
         }
       }
     }
