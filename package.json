@@ -1,5 +1,21 @@
 {
   "name": "orbit2-pow",
+  "version": "0.1.0-rc.1",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "description": "Proof of work for web browsers",
+  "exports": {
+    ".": "./zig-out/web/orbit2.js",
+    "./verify": "./zig-out/web/verify.js"
+  },
+  "files": [
+    "zig-out/web/orbit2.js",
+    "zig-out/web/worker.js",
+    "zig-out/web/verify.js",
+    "zig-out/web/helper.mjs",
+    "zig-out/web/team.mjs",
+    "zig-out/web/orbit2.wasm",
+    "zig-out/web/orbit2-simd.wasm",
+    "zig-out/web/orbit2-scalar.wasm"
+  ]
 }
