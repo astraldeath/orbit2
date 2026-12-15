@@ -10,6 +10,26 @@ pub fn build(b: *std.Build) void {
     });
     const verify = b.addLibrary(.{ .name = "orbit2-pow", .linkage = .dynamic, .root_module = module });
     b.installArtifact(verify);
+    const server = b.addExecutable(.{
+        .name = "verify",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/server.zig"),
+            .target = b.resolveTargetQuery(.{
+                .cpu_arch = .wasm32,
+                .os_tag = .freestanding,
+                .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
+            }),
+            .optimize = .ReleaseFast,
+            .strip = true,
+        }),
+    });
+    server.entry = .disabled;
+    server.stack_size = 32 * 1024;
+    server.initial_memory = 65536;
+    server.max_memory = 65536;
+    server.root_module.export_symbol_names = &.{ "check", "__heap_base" };
+    b.getInstallStep().dependOn(&b.addInstallArtifact(server, .{ .dest_dir = .{ .override = .{ .custom = "server" } } }).step);
+
     const tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/api.zig"),
         .target = target,

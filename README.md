@@ -78,6 +78,9 @@ Cross-Origin-Embedder-Policy: require-corp
 
 Without cross-origin isolation, the client uses one worker.
 
+Run `npm pack` after building to package the browser client and Node.js
+verifier together as `orbit2-pow`.
+
 ## Proof format
 
 The first six bytes are `43 50 57 94 14 00`, followed by the 32-byte
