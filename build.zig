@@ -30,6 +30,19 @@ pub fn build(b: *std.Build) void {
     server.root_module.export_symbol_names = &.{ "check", "__heap_base" };
     b.getInstallStep().dependOn(&b.addInstallArtifact(server, .{ .dest_dir = .{ .override = .{ .custom = "server" } } }).step);
 
+    const bench = b.addExecutable(.{
+        .name = "verify-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/native.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+        }),
+    });
+    bench.root_module.linkLibrary(verify);
+    const benchmark = b.step("benchmark", "Build the verifier benchmark");
+    benchmark.dependOn(b.getInstallStep());
+    benchmark.dependOn(&b.addInstallArtifact(bench, .{}).step);
+
     const tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/api.zig"),
         .target = target,
