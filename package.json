@@ -6,6 +6,7 @@
   "description": "Proof of work for web browsers",
   "exports": {
     ".": "./zig-out/web/orbit2.js",
+    "./operations": "./zig-out/web/operations.mjs",
     "./verify": "./zig-out/web/verify.js",
     "./client": "./zig-out/web/orbit2.js",
     "./server": "./server.mjs"
@@ -16,6 +17,7 @@
     "zig-out/web/verify.js",
     "zig-out/web/helper.mjs",
     "zig-out/web/team.mjs",
+    "zig-out/web/operations.mjs",
     "zig-out/web/orbit2.wasm",
     "zig-out/web/orbit2-simd.wasm",
     "zig-out/web/orbit2-scalar.wasm",

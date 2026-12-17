@@ -49,7 +49,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) });
     b.step("test", "Test the native verifier").dependOn(&b.addRunArtifact(tests).step);
-    for ([_][]const u8{ "orbit2.js", "worker.js", "verify.js", "helper.mjs", "team.mjs" }) |name| {
+    for ([_][]const u8{ "orbit2.js", "worker.js", "verify.js", "helper.mjs", "team.mjs", "operations.mjs" }) |name| {
         b.installFile(b.fmt("browser/{s}", .{name}), b.fmt("web/{s}", .{name}));
     }
     inline for (.{ "parallel", "combined", "indexed" }, .{ "orbit2", "orbit2-simd", "orbit2-scalar" }) |layout, name| {
