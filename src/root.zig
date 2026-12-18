@@ -3,9 +3,10 @@ const std = @import("std");
 
 const builtin = @import("builtin");
 const simd = builtin.cpu.arch == .wasm32 and std.Target.wasm.featureSetHas(builtin.cpu.features, .simd128);
-const parallel = builtin.cpu.arch == .wasm32 and std.mem.eql(u8, @import("wasm_options").layout, "parallel");
+pub const parallel = builtin.cpu.arch == .wasm32 and std.Target.wasm.featureSetHas(builtin.cpu.features, .atomics);
 
 const protocol = @import("protocol.zig");
+const sha4 = @import("sha4.zig");
 pub const Params = protocol.Params;
 pub const Proof = protocol.Proof;
 pub const Challenge = protocol.Challenge;
@@ -141,7 +142,6 @@ const Tables = struct {
     };
 
     const wave = 3 << 14;
-    const scratch_size = 29 * 1048576 + 524288;
     const right_half = 39 * 1048576 / 64 * 8 / @sizeOf(Item);
 
     fn publish(t: *Tables, rows: []Item) void {
@@ -245,7 +245,7 @@ const Tables = struct {
 
     // preserve queue order so every solver finds the same proof first
     const Join = struct {
-        start: if (simd) *const @import("sha4.zig").State else void = if (simd) undefined else {},
+        start: if (simd) *const sha4.State else void = if (simd) undefined else {},
         ab: [4][4]u32 = undefined,
         keys: [4]u32 = undefined,
         pending: usize = 0,
@@ -288,7 +288,7 @@ const Tables = struct {
             const mask = (@as(u64, 1) << @intCast(2 * ctx.p.width + ctx.p.extra - 5)) - 1;
             var labels: [4]u64 = undefined;
             if (simd and q.count == 4) {
-                labels = @import("sha4.zig").queued(ctx.prefix, 2, &q.roots, {}, q.start, simd);
+                labels = sha4.queued(ctx.prefix, 2, &q.roots, {}, q.start, simd);
             }
             for (q.roots[0..q.count], 0..) |root, i| {
                 const label = if (q.count == 4) labels[i] & mask else ctx.root(root);
@@ -301,7 +301,7 @@ const Tables = struct {
         fn drainPairs(q: *Join, t: *Tables, ctx: Context, side: u8) !?[2]Witness {
             var labels: [4]u64 = undefined;
             if (simd and q.pending == 4) {
-                labels = @import("sha4.zig").queued(ctx.prefix, 4, &q.ab, &q.keys, q.start, simd);
+                labels = sha4.queued(ctx.prefix, 4, &q.ab, &q.keys, q.start, simd);
             }
             if (q.pending == 4) {
                 inline for (0..4) |i| labels[i] = protocol.project(labels[i], q.keys[i]);
@@ -553,7 +553,7 @@ const Tables = struct {
         fn execute(job: *Task, id: usize, workers: usize) void {
             const result = &job.results[id];
             result.* = .{};
-            const state = @import("sha4.zig").prepare(job.ctx.prefix);
+            const state = sha4.prepare(job.ctx.prefix);
             switch (job.phase) {
                 .section => |section| {
                     if (section.is_c) {
@@ -586,7 +586,7 @@ const Tables = struct {
                         if (block >= m / size) break;
                         var index = size * block;
                         while (index < (block + 1) * size) : (index += 4) {
-                            const batch = @import("sha4.zig").leavesFrom(job.ctx.prefix, @intCast(index), &state, true);
+                            const batch = sha4.leavesFrom(job.ctx.prefix, @intCast(index), &state, true);
                             for (batch, 0..) |d, k| {
                                 const i = index + k;
                                 out.a[i] = d[0..5].*;
@@ -638,7 +638,7 @@ const Tables = struct {
             }
         }
 
-        fn probe(job: *const Task, t: *Tables, state: *const @import("sha4.zig").State, first: usize, end: usize) !?[2]Witness {
+        fn probe(job: *const Task, t: *Tables, state: *const sha4.State, first: usize, end: usize) !?[2]Witness {
             const p = job.phase.probe;
             var join = Join{ .start = if (simd) state else {} };
             var j = first;
@@ -716,7 +716,7 @@ const Tables = struct {
             std.mem.bytesAsSlice(u32, workspace)[wide_start / 4 ..][0..n]
         else
             tmp.heads;
-        const state = if (simd) @import("sha4.zig").prepare(ctx.prefix) else {};
+        const state = if (simd) sha4.prepare(ctx.prefix) else {};
         const start_state = if (simd) &state else {};
         var batch: [4][32]u8 = undefined;
         if (parallel) {
@@ -729,7 +729,7 @@ const Tables = struct {
                 head.* = @intCast(i + 1);
             }
         } else for (0..m) |i| {
-            if (simd and i % 4 == 0) batch = @import("sha4.zig").leavesFrom(ctx.prefix, @intCast(i), start_state, simd);
+            if (simd and i % 4 == 0) batch = sha4.leavesFrom(ctx.prefix, @intCast(i), start_state, simd);
 
             const d = if (simd) batch[i % 4] else ctx.leafDigest(@intCast(i));
             a_raw[i] = d[0..5].*;
@@ -929,7 +929,7 @@ const Tables = struct {
     fn search(t: *Tables, ctx: Context, side: u8) !?[2]Witness {
         t.a.reset();
         t.c.reset();
-        const state = if (simd) @import("sha4.zig").prepare(ctx.prefix) else {};
+        const state = if (simd) sha4.prepare(ctx.prefix) else {};
         var join = Join{ .start = if (simd) &state else {} };
         const batched = simd;
         for ([_]usize{ 0, 2, 1 }) |color| {
@@ -942,7 +942,7 @@ const Tables = struct {
             const cached = staging.rows[start..];
             var batch: [4][32]u8 = undefined;
             for (t.primary, 0..) |*row, i| {
-                if (simd and i % 4 == 0) batch = @import("sha4.zig").leaves(ctx.prefix, @intCast(i));
+                if (simd and i % 4 == 0) batch = sha4.leaves(ctx.prefix, @intCast(i));
                 const digest = if (simd) batch[i % 4] else ctx.leafDigest(@intCast(i));
                 const x = ctx.decode(digest, 2 * color);
                 if (i < cached.len) {
@@ -1003,6 +1003,11 @@ pub fn runTask(address: usize, id: usize, workers: usize) void {
     task.execute(id, workers);
 }
 
+inline fn encodeProof(p: Params, challenge: Challenge, trial: u32, pair: [2]Witness) Proof {
+    return p.header(challenge) ++ std.mem.toBytes(std.mem.nativeToLittle(u32, trial)) ++
+        protocol.pack(pair[0]) ++ protocol.pack(pair[1]);
+}
+
 pub fn solve(p: Params, challenge: Challenge, workspace: []align(8) u8, max_trials: u32, stats: *Stats) !Proof {
     stats.* = .{};
     if (workspace.len < try requiredMemory(p)) return error.InsufficientMemory;
@@ -1022,8 +1027,7 @@ pub fn solve(p: Params, challenge: Challenge, workspace: []align(8) u8, max_tria
                 stats.reuse_fallbacks += 1;
                 break :blk null;
             };
-            if (hit) |result| return p.header(challenge) ++ std.mem.toBytes(std.mem.nativeToLittle(u32, trial)) ++
-                protocol.pack(result[0]) ++ protocol.pack(result[1]);
+            if (hit) |result| return encodeProof(p, challenge, trial, result);
             if (!retry) continue;
             @memset(tables.labels, 0);
             tables.count = 0;
@@ -1033,10 +1037,7 @@ pub fn solve(p: Params, challenge: Challenge, workspace: []align(8) u8, max_tria
             const ctx = Context.init(p, challenge, trial, side);
             const hit = try tables.reuse(workspace, ctx, side, stats);
 
-            if (hit) |result| {
-                return p.header(challenge) ++ std.mem.toBytes(std.mem.nativeToLittle(u32, trial)) ++
-                    protocol.pack(result[0]) ++ protocol.pack(result[1]);
-            }
+            if (hit) |result| return encodeProof(p, challenge, trial, result);
         }
     }
     return error.TrialLimit;

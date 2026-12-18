@@ -10,6 +10,8 @@ pub fn build(b: *std.Build) void {
     });
     const verify = b.addLibrary(.{ .name = "orbit2-pow", .linkage = .dynamic, .root_module = module });
     b.installArtifact(verify);
+
+    const simd = std.Target.wasm.featureSet(&.{.simd128});
     const server = b.addExecutable(.{
         .name = "verify",
         .root_module = b.createModule(.{
@@ -17,7 +19,7 @@ pub fn build(b: *std.Build) void {
             .target = b.resolveTargetQuery(.{
                 .cpu_arch = .wasm32,
                 .os_tag = .freestanding,
-                .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
+                .cpu_features_add = simd,
             }),
             .optimize = .ReleaseFast,
             .strip = true,
@@ -52,22 +54,24 @@ pub fn build(b: *std.Build) void {
     for ([_][]const u8{ "orbit2.js", "worker.js", "verify.js", "helper.mjs", "team.mjs", "operations.mjs" }) |name| {
         b.installFile(b.fmt("browser/{s}", .{name}), b.fmt("web/{s}", .{name}));
     }
-    inline for (.{ "parallel", "combined", "indexed" }, .{ "orbit2", "orbit2-simd", "orbit2-scalar" }) |layout, name| {
-        const shared = comptime std.mem.eql(u8, layout, "parallel");
-        const scalar = comptime std.mem.eql(u8, layout, "indexed");
-        const options = b.addOptions();
-        options.addOption([]const u8, "layout", layout);
+
+    const shared = std.Target.wasm.featureSet(&.{ .simd128, .atomics, .bulk_memory, .mutable_globals });
+    const scalar = std.Target.wasm.featureSet(&.{});
+    inline for (.{ "orbit2", "orbit2-simd", "orbit2-scalar" }, .{ shared, simd, scalar }) |name, features| {
         const wasm = b.addExecutable(.{
             .name = name,
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/wasm.zig"),
                 .strip = true,
-                .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding, .cpu_features_add = if (shared) std.Target.wasm.featureSet(&.{ .simd128, .atomics, .bulk_memory, .mutable_globals }) else if (scalar) .empty else std.Target.wasm.featureSet(&.{.simd128}) }),
+                .target = b.resolveTargetQuery(.{
+                    .cpu_arch = .wasm32,
+                    .os_tag = .freestanding,
+                    .cpu_features_add = features,
+                }),
                 .optimize = .ReleaseFast,
             }),
         });
-        wasm.root_module.addOptions("wasm_options", options);
-        if (shared) {
+        if (std.Target.wasm.featureSetHas(features, .atomics)) {
             wasm.import_memory = true;
             wasm.shared_memory = true;
             wasm.max_memory = 44 * 1024 * 1024;

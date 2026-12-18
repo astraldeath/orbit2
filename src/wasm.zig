@@ -1,9 +1,8 @@
 const std = @import("std");
 const pow = @import("root.zig");
-const layout = @import("wasm_options").layout;
 
 comptime {
-    if (std.mem.eql(u8, layout, "parallel")) @export(&runTask, .{ .name = "runTask" });
+    if (pow.parallel) @export(&runTask, .{ .name = "runTask" });
 }
 
 fn runTask(ptr: usize, id: usize, workers: usize) callconv(.c) void {

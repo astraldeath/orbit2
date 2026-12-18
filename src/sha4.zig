@@ -32,6 +32,14 @@ pub fn prepare(prefix: [37]u8) State {
     return state;
 }
 
+inline fn digestBytes(state: State) [4][32]u8 {
+    var result: [4][32]u8 = undefined;
+    inline for (state, 0..) |word, i| {
+        inline for (0..4) |lane| std.mem.writeInt(u32, result[lane][4 * i ..][0..4], word[lane], .big);
+    }
+    return result;
+}
+
 pub fn leaves(prefix: [37]u8, first: u32) [4][32]u8 {
     return leavesFrom(prefix, first, {}, false);
 }
@@ -48,11 +56,7 @@ pub fn leavesFrom(prefix: [37]u8, first: u32, start: anytype, comptime expanded:
     for (11..15) |i| w[i] = @splat(0);
     w[15] = @splat(41 * 8);
     const state = compress(&w, start, expanded);
-    var result: [4][32]u8 = undefined;
-    inline for (state, 0..) |word, i| {
-        inline for (0..4) |lane| std.mem.writeInt(u32, result[lane][4 * i ..][0..4], word[lane], .big);
-    }
-    return result;
+    return digestBytes(state);
 }
 
 /// pack the domain, indices and optional key directly into sha-256 words
@@ -128,9 +132,5 @@ pub fn proofLeaves(prefix: [37]u8, indices: [4]u32, start: *const State) [4][32]
     inline for (11..15) |i| w[i] = @splat(0);
     w[15] = @splat(41 * 8);
     const state = compress(&w, start, true);
-    var result: [4][32]u8 = undefined;
-    inline for (state, 0..) |word, i| {
-        inline for (0..4) |lane| std.mem.writeInt(u32, result[lane][4 * i ..][0..4], word[lane], .big);
-    }
-    return result;
+    return digestBytes(state);
 }
