@@ -5,7 +5,7 @@ const bytes = readFileSync(new URL('./zig-out/server/verify.wasm', import.meta.u
 const { memory, __heap_base, check } = new WebAssembly.Instance(new WebAssembly.Module(bytes))
   .exports;
 
-// The verifier has no heap allocations, so the first 104 free bytes hold both inputs
+// the verifier never allocates, so we can use the first 104 bytes of the heap
 const base = __heap_base.value;
 const input = new Uint8Array(memory.buffer, base, 104);
 

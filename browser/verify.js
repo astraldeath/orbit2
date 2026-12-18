@@ -1,4 +1,3 @@
-// Six 20-bit indices fit in 15 bytes
 export const tags = Object.freeze({ O160: 148 });
 
 export function checkPuzzle(p) {
@@ -16,7 +15,7 @@ export function checkPuzzle(p) {
 function u32(n) {
   return Uint8Array.of(n, n >>> 8, n >>> 16, n >>> 24);
 }
-// Each pair takes five bytes in little-endian order
+// each pair packs two 20-bit indices into five little-endian bytes
 function unpack(witness) {
   const indices = [];
   for (let i = 0; i < 15; i += 5) {
@@ -70,8 +69,7 @@ export async function verify(p, bytes) {
     message.set(payload, 37);
     return hash(message);
   }
-  // Check the first pair before hashing the other ten indices
-  // Reuse both hashes for the A key
+  // check the first pair before hashing the other ten indices
   const first = await Promise.all([0, 1].map((i) => digest(0, u32(pairs[0][i]))));
   const primary = (1 << (width - 1)) - 1;
   if ((lane(first[0], 0).low ^ lane(first[1], 1).low) & primary) return false;
@@ -93,7 +91,7 @@ export async function verify(p, bytes) {
       const b = lane(sides[side][i + 1], i + 1);
       const low = a.low ^ b.low;
       if (low & ((1 << x) - 1)) return false;
-      // The second field spans two 32-bit words
+      // the second field crosses a 32-bit word boundary
       const diff = (low >>> x) | ((a.high ^ b.high) << (32 - x));
       keys[side].push((diff & ((1 << y) - 1)) ^ product(indices[i], indices[i + 1], y));
     }

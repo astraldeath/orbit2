@@ -1,7 +1,7 @@
 import { checkPuzzle } from './verify.js';
 export { verify } from './verify.js';
 
-// Stopping the worker interrupts a running WASM call
+// terminate the worker to interrupt a wasm call
 export class Client {
   #idle;
   #idleMs;
@@ -89,7 +89,7 @@ export class Client {
       worker.onerror = (e) => fail(new Error(e.message || 'Worker failed to load'));
       worker.onmessageerror = () => fail(new Error('Worker message failed'));
       worker.onmessage = ({ data }) => {
-        // A queued reply can arrive after the deadline but before the timer runs
+        // a late reply can run before the timeout callback
         const totalMs = performance.now() - start;
         if (totalMs >= timeoutMs) return timeout();
         if (data.error) return fail(new Error(data.error));

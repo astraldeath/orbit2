@@ -110,7 +110,7 @@ export function gateway({
     }
   }
 
-  // Failed proofs count toward the limit
+  // invalid proofs count toward the limit too
   function charge(principal, issue) {
     write((now) => {
       sql('DELETE FROM o160_rates WHERE until<=?').run(now);
@@ -194,7 +194,7 @@ export function gateway({
     if (!sql('SELECT 1 FROM pending' + match).get(nonce, binding, now)) throw new Denied();
     if (verify(nonce, proof) !== true) throw new Denied();
 
-    // Recheck expiry and pause under the write lock
+    // recheck expiry and the pause flag while holding the write lock
     return write((time) => {
       active();
       if (sql('DELETE FROM pending' + match).run(nonce, binding, time).changes !== 1) {

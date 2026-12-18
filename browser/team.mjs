@@ -1,4 +1,4 @@
-// Each worker needs its own 256 KiB stack
+// each worker gets its own 256-kibibyte stack
 function instance(module, memory, id, dispatch) {
   const api = new WebAssembly.Instance(module, { env: { memory, dispatch } }).exports;
   if (api.__stack_pointer.value !== 1048576 || api.workspacePtr() < 1048576)
@@ -7,8 +7,8 @@ function instance(module, memory, id, dispatch) {
   return api;
 }
 
-// Publish the pointer before advancing the epoch
-// Helpers must finish writing before they acknowledge it
+// publish the task pointer before waking the helpers
+// helpers signal completion only after writing their results
 export function assist({ module, memory, control, id, size }, ready) {
   try {
     const api = instance(module, memory, id, () => {
@@ -76,7 +76,7 @@ export function browserTeam(module, size) {
   return team(module, size, (data, ready, error) => {
     const w = new Worker(new URL('./helper.mjs', import.meta.url), { type: 'module' });
     w.onmessage = (event) => {
-      // Only handle startup errors here
+      // stop listening for startup errors once the helper is ready
       w.onerror = null;
       ready(event);
     };
@@ -87,7 +87,7 @@ export function browserTeam(module, size) {
     try {
       w.postMessage(data);
     } catch (e) {
-      // The team cannot stop this worker if spawn throws
+      // the pool doesn't own this worker yet
       w.terminate();
       throw e;
     }

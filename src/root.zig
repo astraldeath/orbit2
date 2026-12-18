@@ -1,4 +1,4 @@
-//! The caller provides the workspace
+//! the caller supplies the workspace
 const std = @import("std");
 
 const builtin = @import("builtin");
@@ -24,8 +24,8 @@ pub const Stats = struct {
 const Primary = struct { next: u32, data: u32 };
 const Item = struct { next: u32, high: u32, indices: [15]u8 };
 
-// Each row packs two 20-bit indices, a 21-bit link and three key bits
-// A zero link marks the end of the chain
+// each row holds two 20-bit indices, a 21-bit link and three key bits
+// a zero link ends the chain
 const Edges = struct {
     heads: []u32,
     rows: []u64,
@@ -42,7 +42,7 @@ const Edges = struct {
         const tag: u64 = if (t.tagged) key >> 18 else key / t.heads.len;
         t.rows[t.used] = pair[0] | (@as(u64, pair[1]) << 20) | (@as(u64, head.* & 0x1fffff) << 40) | (tag << 61);
         t.used += 1;
-        // Skip the chain if the tag bit is clear in the high byte
+        // the high byte tracks which tags appear in this chain
         head.* = if (t.tagged) (head.* & 0xff000000) | (@as(u32, 1 << 24) << @intCast(tag)) | t.used else t.used;
     }
     const Iterator = struct {
@@ -98,8 +98,8 @@ const Tables = struct {
             _ = try t.reuse(space, ctx, side, stats);
         }
 
-        // Side zero selects separate output buffers for each worker
-        // The saved context still determines which side to hash
+        // side zero gives each worker its own output buffer
+        // the saved context still selects which side to hash
         fn emit(arm: *Arm, base: usize, span: usize, buffer: []Item) ![]Item {
             var local = arm.tables;
             local.items = buffer;
@@ -129,8 +129,8 @@ const Tables = struct {
                 used += res.count;
             }
 
-            // Merge in input order so worker timing cannot change the proof
-            // Writes stay behind the next unread slice
+            // merge in input order so worker timing never changes the first match
+            // keep writes behind the next unread slice
             for (task.counts[0..task.chunks], 0..) |count, k| {
                 const start = k * buffer.len / task.chunks;
                 if (start != used) std.mem.copyForwards(Item, buffer[used..][0..count], buffer[start..][0..count]);
@@ -176,12 +176,12 @@ const Tables = struct {
         var a: Arm = undefined;
         try a.build(t, space, left, 0, stats);
 
-        // Leave the last 212,992 slots for the right side
+        // reserve the last 212,992 slots for the right side
         const tail = t.items.len - right_half;
         const lhs = try a.emit(0, split_waves * wave, t.items[0..tail]);
         t.publish(lhs);
         try a.build(t, space, right, 1, stats);
-        // Reuse the edge buffer after buildC copies the edges
+        // the edge buffer is free once the c edges have been copied
         const scratch = std.mem.bytesAsSlice(Item, space[0 .. right_half * @sizeOf(Item)]);
         var counts: [2]usize = .{ 0, 0 };
         for (0..16) |i| {
@@ -191,7 +191,7 @@ const Tables = struct {
             if (probeWave(t, rows, 1)) |hit| return hit;
             counts[half] += rows.len;
         }
-        // Index the right side and check the rest of the left side against it
+        // index the right side before searching the rest of the left
         @memset(t.labels, 0);
         t.count = 0;
         @memcpy(t.items[0..counts[0]], t.items[tail..][0..counts[0]]);
@@ -224,7 +224,7 @@ const Tables = struct {
         if (side == 0) {
             if (t.count == t.items.len) return error.RootCapacity;
             if (t.defer_links) {
-                // Store the bucket in the link field until all workers finish
+                // store the bucket in the link field until all workers finish
                 t.items[t.count] = .{ .next = @intCast(label % t.labels.len), .high = high, .indices = Join.payload(w) };
                 t.count += 1;
                 return null;
@@ -243,7 +243,7 @@ const Tables = struct {
         return null;
     }
 
-    // Keep both queues in order so all solvers find the same first proof
+    // preserve queue order so every solver finds the same proof first
     const Join = struct {
         start: if (simd) *const @import("sha4.zig").State else void = if (simd) undefined else {},
         ab: [4][4]u32 = undefined,
@@ -306,7 +306,7 @@ const Tables = struct {
             if (q.pending == 4) {
                 inline for (0..4) |i| labels[i] = protocol.project(labels[i], q.keys[i]);
             }
-            // A retry may use linked lists instead of the flat C table
+            // a retry can fall back to linked lists for c
             if (simd and t.c.tagged) {
                 if (try q.probeRuns(t, ctx, side, &labels)) |proof| return proof;
                 q.pending = 0;
@@ -357,14 +357,14 @@ const Tables = struct {
         }
     };
 
-    // Count pairs by A key before reusing the primary table
+    // count pairs by key before reusing the primary table
     const Runs = struct {
         offsets: []u8,
         bases: []u32,
         pairs: [][5]u8,
 
-        // Only the last 128 KiB still hold A data
-        // Keep the 2 MiB just before it for B bucket heads
+        // the last 128 kibibytes still hold data for a
+        // keep the preceding 2 mebibytes for the bucket heads of b
         fn buildC(scratch: []align(8) u8, input: []const u64) ?Runs {
             const n = 1 << 20;
             if (input.len > 39 * n / 64) return null;
@@ -397,8 +397,8 @@ const Tables = struct {
                 block.* = base | (total << 24);
                 base += total;
             }
-            // Fill backwards to match insertion at the head of a list
-            // Each cursor ends at the start of its range
+            // fill each range backwards to preserve the linked list order
+            // each cursor then points to the start of its range
             for (input) |row| {
                 const key: u32 = @intCast(row >> 40);
                 const cursor = &r.offsets[key];
@@ -436,7 +436,7 @@ const Tables = struct {
 
     const Task = struct {
         const m = 3 << 18;
-        // Store input at the back so the edge list can grow from the front
+        // keep input at the back so edges can grow from the front
         const parts = 12;
         const Section = struct {
             dest: []u64,
@@ -497,7 +497,7 @@ const Tables = struct {
             const raw = std.mem.sliceAsBytes(table.rows);
             const size = raw.len / parts;
             const stride = m / parts * bytes;
-            // Move odd lanes in order before helpers read them
+            // move odd lanes in order before the helpers read them
             for (0..parts - 1) |i| {
                 const src = raw.len - (parts - i) * stride;
                 std.mem.copyForwards(u8, raw[(i + 1) * size - stride ..][0..stride], raw[src..][0..stride]);
@@ -546,8 +546,8 @@ const Tables = struct {
             return @atomicRmw(usize, &job.next, .Add, 1, .monotonic);
         }
 
-        // Each helper has its own stack and result slot
-        // Wait for all helpers before reading their results
+        // each helper has its own stack and result slot
+        // wait for all helpers before reading their results
         extern "env" fn dispatch(task: *Task) usize;
 
         fn execute(job: *Task, id: usize, workers: usize) void {
@@ -670,7 +670,7 @@ const Tables = struct {
         }
     };
 
-    // Keep the last 11 MiB for left witnesses and reuse the rest on both sides
+    // reserve the last 11 mebibytes for left witnesses
     fn reuse(t: *Tables, workspace: []align(8) u8, ctx: Context, side: u8, stats: *Stats) !?[2]Witness {
         const n = 1 << 20;
         const m = 3 * n / 4;
@@ -688,7 +688,7 @@ const Tables = struct {
         if (!simd) tmp.c.rows = try alloc.alloc(u64, 39 * n / 64);
         const arena_start = fixed.end_index;
         if (simd) tmp.heads = try alloc.alloc(u32, n / 2);
-        // C can use the empty space at the front of A without touching its lanes
+        // store c at the front and keep the raw lanes for a at the back
         const region = try alloc.alloc(u64, 105 * n / 64);
         const bytes = std.mem.sliceAsBytes(region);
         const c_primary = std.mem.bytesAsSlice([6]u8, bytes[0 .. 6 * m]);
@@ -711,7 +711,7 @@ const Tables = struct {
         tmp.a.reset();
         tmp.c.reset();
         @memset(tmp.heads, 0);
-        // Before building A, use all three head arrays for C so each x has its own chain
+        // simd borrows all three head arrays to give each x its own chain
         const c_heads: []u32 = if (simd)
             std.mem.bytesAsSlice(u32, workspace)[wide_start / 4 ..][0..n]
         else
@@ -739,7 +739,7 @@ const Tables = struct {
             const even = ctx.decode(d, 4);
             const odd = ctx.decode(d, 5);
             const head = &c_heads[even.x & (if (simd) n - 1 else n / 2 - 1)];
-            // The smaller index needs one more tag bit
+            // save the high bit of x for the smaller bucket table
             std.mem.writeInt(u48, &c_primary[i], head.* | (@as(u48, even.y) << 20) | (@as(u48, even.x >> 19) << 41), .little);
             head.* = @intCast(i + 1);
             std.mem.writeInt(u48, &c_odd[i], odd.x | (@as(u48, odd.y) << 20), .little);
@@ -753,7 +753,7 @@ const Tables = struct {
 
             var built_b = false;
             if (simd and color == 1) {
-                // Keep the last 128 KiB free for the prefix array
+                // leave room for the prefix array at the end
                 if (tmp.a.used > tmp.a.rows.len - n / 64 or !Runs.build(runs, tmp.a.rows[0..tmp.a.used])) {
                     stats.reuse_fallbacks += 1;
                     if (t.saved != null) return error.BalanceRetry;
@@ -787,7 +787,7 @@ const Tables = struct {
             const primary = if (color == 0) a_primary else b_raw[0..m];
             if (!is_c and !built_b) {
                 @memset(tmp.heads, 0);
-                // Replace each left B entry with a 20-bit link and a 20-bit value in place
+                // replace each entry in place with a 20-bit link and a 20-bit value
                 for (0..m) |i| {
                     const x = std.mem.readInt(u40, &raw[i], .little);
                     const h = &tmp.heads[@intCast(x & (n / 2 - 1))];
@@ -803,7 +803,7 @@ const Tables = struct {
                 }
             }
             if (parallel and color == 1) {
-                // Check the right side in batches so we can stop at the first match
+                // check the right side in batches to stop at the first match
                 const span: usize = if (side == 0) m else 3 << 14;
                 var base: usize = 0;
                 while (base < m) : (base += span) {
@@ -854,7 +854,7 @@ const Tables = struct {
                 var first: [8]Row = undefined;
                 for (0..m) |j| {
 
-                    // Read the next eight lanes before new edges overwrite them
+                    // read eight lanes ahead before new edges overwrite them
                     if (simd and j % 8 == 0) {
                         inline for (0..8) |k| {
                             odds[k] = std.mem.readInt(Row, &source[j + k], .little);
@@ -889,8 +889,8 @@ const Tables = struct {
                             } else if (try join.probe(&tmp, ctx, side, key, pair, simd)) |result| return result;
                         } else {
                             const table = if (is_c) &tmp.c else &tmp.a;
-                            // Restart before writing any left witnesses if the edges
-                            // would overwrite unread lanes
+                            // if new edges would overwrite unread lanes, restart before
+                            // writing any left witnesses
                             const unread = (m - 1 - j) * (if (is_c) 6 else 5);
                             if ((table.used + 1) * 8 + unread > table.rows.len * 8) {
                                 stats.reuse_fallbacks += 1;
@@ -924,8 +924,8 @@ const Tables = struct {
         return null;
     }
 
-    // Cache odd lanes at the end of each edge table
-    // Recompute any entries overwritten by new edges
+    // cache odd lanes at the end of each edge table
+    // recompute any lanes overwritten by new edges
     fn search(t: *Tables, ctx: Context, side: u8) !?[2]Witness {
         t.a.reset();
         t.c.reset();
@@ -935,8 +935,8 @@ const Tables = struct {
         for ([_]usize{ 0, 2, 1 }) |color| {
             @memset(t.heads, 0);
             const mask: u32 = @intCast(t.heads.len - 1);
-            // B runs last and can use the free space in C
-            // Cache early entries first since a match can end the search
+            // b runs last, so it can borrow space from c
+            // cache the earliest entries first in case the search ends early
             const staging = if (color == 0) &t.a else &t.c;
             const start = @max(staging.used, staging.rows.len - t.primary.len);
             const cached = staging.rows[start..];
@@ -950,7 +950,7 @@ const Tables = struct {
                     cached[i] = (@as(u64, odd.y) << 32) | odd.x;
                 }
                 const h = &t.heads[x.x & mask];
-                // C may need one more bit than the bucket index
+                // store the extra bit of x alongside y for c
                 row.* = .{ .next = h.*, .data = x.y | ((x.x & ~mask) << 8) };
                 h.* = @intCast(i + 1);
             }
@@ -996,7 +996,7 @@ pub fn requiredMemory(p: Params) !usize {
         n / 4 * 3 * @sizeOf(Primary) + n / 16 * 7 * @sizeOf(Item);
 }
 
-/// The task pointer is valid only until dispatch returns
+/// the task pointer is valid only until dispatch returns
 pub fn runTask(address: usize, id: usize, workers: usize) void {
     if (!parallel) @compileError("only available in the shared-memory module");
     const task: *Tables.Task = @ptrFromInt(address);

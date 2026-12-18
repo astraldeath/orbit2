@@ -103,7 +103,7 @@ export class Operations {
     } catch (error) {
       if (!sent) throw error;
     }
-    // Check the receipt in case the server saved the change before the reply was lost
+    // the server may have saved the change even if the reply never arrived
     const state = signal.aborted
       ? 'unknown'
       : await this.status(id, { signal }).catch(() => 'unknown');

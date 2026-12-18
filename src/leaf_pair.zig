@@ -1,4 +1,4 @@
-//! Interleave two single-block SHA-256 messages
+//! interleave two single-block sha-256 hashes
 const std = @import("std");
 const builtin = @import("builtin");
 const sha = @import("sha4.zig");
@@ -64,8 +64,8 @@ fn compress(input: [2][4]V) [2][32]u8 {
         const a = x[lane] +% init_x;
         const b = y[lane] +% init_y;
         const digest = [8]u32{ a[3], a[2], b[3], b[2], a[1], a[0], b[1], b[0] };
-        // Keep the byte swap at 128 bits to avoid serializing SHA rounds
-        // when the shuffle mask stays in a YMM register
+        // keep the shuffle mask in a 128-bit register so the two hashes
+        // can run in parallel
         inline for (0..2) |i| {
             const words: V = digest[i * 4 ..][0..4].*;
             const reverse: V = .{ 0x00010203, 0x04050607, 0x08090a0b, 0x0c0d0e0f };

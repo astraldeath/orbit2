@@ -1,4 +1,4 @@
-//! Verify a proof against the challenge issued by the server
+//! verify a proof against the original challenge
 const std = @import("std");
 const pow = @import("root.zig");
 

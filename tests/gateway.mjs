@@ -51,7 +51,7 @@ async function setup(t,options={}){
     assert.equal(nonce.status,200);
     assert.equal(nonce.body.length,32);
     assert.deepEqual((await request('challenge')).body,nonce.body);
-    // Use a known challenge to test the real verifier without running the solver
+    // use a known challenge so the test can skip the solver
     const updated=db.prepare('UPDATE pending SET challenge=? WHERE challenge=?').run(proof.subarray(6,38),nonce.body);
     assert.equal(updated.changes,1);
   }

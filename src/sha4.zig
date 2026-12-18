@@ -1,4 +1,4 @@
-//! Hash four single-block SHA-256 messages at once
+//! hash four single-block sha-256 messages at once
 const std = @import("std");
 const V = @Vector(4, u32);
 pub const constants = [_]u32{
@@ -24,8 +24,8 @@ fn initial() State {
     return state;
 }
 
-// Both sides share the first 32 bytes across all domains
-// Keep the original words for the full schedule
+// the first 32 bytes are the same for both sides and all domains
+// keep the original words for the full schedule
 pub fn prepare(prefix: [37]u8) State {
     var state = initial();
     inline for (0..8) |i| step(&state, @splat(std.mem.readInt(u32, prefix[i * 4 ..][0..4], .big)), i);
@@ -39,7 +39,7 @@ pub fn leaves(prefix: [37]u8, first: u32) [4][32]u8 {
 pub fn leavesFrom(prefix: [37]u8, first: u32, start: anytype, comptime expanded: bool) [4][32]u8 {
     var w: [64]V = undefined;
     inline for (0..9) |i| w[i] = @splat(std.mem.readInt(u32, prefix[4 * i ..][0..4], .big));
-    // The little-endian index spans two big-endian SHA words
+    // the little-endian index spans two big-endian words
     inline for (0..4) |lane| {
         const id = @byteSwap(first + @as(u32, lane));
         w[9][lane] = (@as(u32, prefix[36]) << 24) | (id >> 8);
@@ -55,8 +55,8 @@ pub fn leavesFrom(prefix: [37]u8, first: u32, start: anytype, comptime expanded:
     return result;
 }
 
-/// Pack the domain, indices and optional key directly into SHA words
-/// The first index starts eight bits into word nine
+/// pack the domain, indices and optional key directly into sha-256 words
+/// the first index starts eight bits into word nine
 pub fn queued(prefix: [37]u8, comptime domain: u8, tuples: *const [4][if (domain == 4) 4 else 6]u32, keys: if (domain == 4) *const [4]u32 else void, start: anytype, comptime expanded: bool) [4]u64 {
     if (domain != 2 and domain != 4) @compileError("invalid join domain");
     var w: [64]V = undefined;
@@ -116,7 +116,7 @@ fn compress(w: *[64]V, start: anytype, comptime expanded: bool) State {
     return state;
 }
 
-/// Hash both endpoints on both sides, with the side byte first in word nine
+/// hash both pairs together, with the side byte first in word nine
 pub fn proofLeaves(prefix: [37]u8, indices: [4]u32, start: *const State) [4][32]u8 {
     var w: [64]V = undefined;
     inline for (0..9) |i| w[i] = @splat(std.mem.readInt(u32, prefix[4 * i ..][0..4], .big));

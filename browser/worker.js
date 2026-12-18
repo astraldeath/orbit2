@@ -73,7 +73,7 @@ self.onmessage = async ({ data: p }) => {
           active?.close?.();
           active = undefined;
           if (!p.automatic) throw e;
-          // Retry only during setup to keep the trial limit intact
+          // retry only during setup so we never reset the trial count
           parallelUnavailable = stage;
           workers = 1;
         }

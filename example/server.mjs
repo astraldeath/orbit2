@@ -28,7 +28,7 @@ for (const file of pkg.files) {
   );
 }
 
-// All tabs share one test account
+// all tabs share one test account
 const session = randomBytes(32).toString('hex');
 const cookie = 'o160pilot=' + session;
 const scope = {

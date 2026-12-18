@@ -4,7 +4,7 @@ const F = @Vector(width, f64);
 const stride = 0x9e3779b97f4a7c15;
 
 pub fn mask(even: u64, odd: u64) u64 {
-    // Use the low 52 seed bits as the fraction of a value in [1, 2)
+    // use the low 52 bits as the fractional part of a number in [1, 2)
     var x: [16 / width]F = undefined;
     inline for (&x, 0..) |*v, j| {
         var words: I = undefined;
@@ -16,7 +16,7 @@ pub fn mask(even: u64, odd: u64) u64 {
         v.* = @bitCast((words & @as(I, @splat(0xfffffffffffff))) | @as(I, @splat(0x3ff0000000000000)));
     }
 
-    // Round the multiply and subtract separately
+    // round the product before subtracting two
     @setFloatMode(.strict);
     const unroll = if (width == 2) 4 else 1;
     for (0..160 / unroll) |_| {

@@ -1,4 +1,4 @@
-//! All integers are little-endian
+//! all integers are little-endian
 const std = @import("std");
 const Sha = std.crypto.hash.sha2.Sha256;
 const leaf_pair = @import("leaf_pair.zig");
@@ -43,9 +43,9 @@ fn hash(data: []const u8) [32]u8 {
     return digest;
 }
 
-// Spacing the bits three places apart leaves room for up to seven
-// terms per digit without a carry into the next digit
-// Keep the parity bits and reduce the polynomial twice
+// space the bits three places apart so up to seven terms can add up
+// without carrying into the next digit
+// keep the parity bits, then reduce the polynomial twice
 pub fn indexProduct(a: u32, b: u32, comptime degree: u5) u32 {
     const stride: u64 = 0x1249249249;
     var product: u64 = 0;
@@ -109,7 +109,7 @@ pub const Context = struct {
         return ctx.digest(0, &std.mem.toBytes(std.mem.nativeToLittle(u32, index)));
     }
     pub fn decode(ctx: Context, data: [32]u8, lane: usize) Lane {
-        // Each C lane takes 40 bits from its slot and one more bit from byte 30
+        // each c lane gets its extra bit from byte 30
         const extra: u64 = (data[30] >> @intCast(lane)) & 1;
         const raw: u64 = std.mem.readInt(u40, data[5 * lane ..][0..5], .little) | (extra << 40);
         const xb = ctx.p.xBits(lane / 2);
@@ -135,7 +135,7 @@ pub const Context = struct {
 pub fn verify(p: Params, challenge: Challenge, proof: *const Proof) bool {
     if (!p.valid() or !std.mem.eql(u8, &p.header(challenge), proof[0..38])) return false;
     const trial = std.mem.readInt(u32, proof[38..42], .little);
-    // Only the domain byte differs between sides
+    // only the domain byte changes between sides
     var ctx = Context.init(p, challenge, trial, 0);
     var labels: [2]u64 = undefined;
     for (&labels, 0..) |*label, side| {
@@ -157,7 +157,7 @@ pub fn verify(p: Params, challenge: Challenge, proof: *const Proof) bool {
     return labels[0] == labels[1];
 }
 
-/// Hash both pairs of the same color together to fill all four SSE2 lanes
+/// hash both pairs of the same color together to fill all four lanes
 pub fn verifyFour(p: Params, challenge: Challenge, proof: *const Proof) bool {
     if (!p.valid() or !std.mem.eql(u8, &p.header(challenge), proof[0..38])) return false;
     const witnesses = [2]Witness{ unpack(proof[42..57]), unpack(proof[57..72]) };
