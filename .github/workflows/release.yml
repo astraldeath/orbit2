@@ -48,12 +48,7 @@ jobs:
         with:
           node-version: 24
       - name: Publish to npm
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [[ -n "$NPM_TOKEN" ]]; then
-            echo '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' > .npmrc
-          fi
           tag=latest
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             tag=next
