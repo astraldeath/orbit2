@@ -1,77 +1,40 @@
 # Orbit2
 
-Orbit2 is a proof-of-work system for web browsers. The server sends
-a 32-byte challenge to the browser, which searches for two sets of
-six indices. Each set must follow the pairing rules below, and the
-hashes of the two sets must match in their low 35 bits.
+Orbit2 is an experimental proof-of-work system for web browsers. It lets
+a server ask a browser to do some work before accepting a request.
 
-The solver uses 40.5 MiB for its search tables, in addition to the
-memory the browser allocates for each worker. All the workers share
-these tables, so adding a second worker won't double the memory
-needed for the search.
+The server sends a 32-byte challenge, and the browser searches for two
+sets of numbers that satisfy the [pairing rules](#how-the-search-works).
+Once it finds a match, the browser sends back a 72-byte proof. The server
+can check those numbers directly without repeating the search.
 
-Once the browser finds a match, it sends a 72-byte proof containing
-all twelve indices. The server can check them directly without having
-to build the tables itself.
+## Try it locally
 
-The protocol is currently experimental.
+You'll need Zig 0.17.1 and Node.js 24. The example and tests use Node's
+built-in modules, so there's nothing else to install.
 
-## Finding a proof
-
-Each trial has two sides, left and right. Both use the same challenge
-and trial number. We change one byte in the input to SHA-256 to tell
-the two sides apart.
-
-On each side we look for three pairs of indices, A, B and C. For
-each index we take two values, `x` and `y`, from its hash. The position
-of the index tells us which bits to use. Two indices can form a pair
-if their `x` values match.
-
-Each pair also has a key. To compute it, we multiply the two indices
-in a binary field, then XOR the result with both `y` values.
-
-A and B must have the same 20-bit key. When we find a match, we hash
-the four indices along with their shared key. The hash and key give
-us 16 starting values. For each one, we repeat `x = x * x - 2` 160
-times, rounding the product and the difference separately to double
-precision.
-
-We XOR the bit patterns of the 16 results with the hash. The low 21
-bits tell us which key to look for in C.
-
-The three pairs together form a *witness*. We hash each witness
-and keep the low 35 bits. A match between the two sides gives us a
-proof. If we find no match, we try the next trial number.
-
-## Building and testing
-
-Use Zig 0.17.1 to build the native library and WebAssembly modules.
-The example and tests run on Node.js 24 with no extra packages.
+From the repository root, build Orbit2 and start the example server.
 
 ```sh
 zig build -Dcpu=baseline
-zig build test
-node tests/wasm.mjs
-node --test tests/server.mjs tests/gateway.mjs
+node example/server.mjs
 ```
 
-Run `node example/server.mjs` and open
-[the counter](http://127.0.0.1:8097/). Each time you add one to the
-counter, the browser solves a new challenge and the server checks
-the proof. The server only accepts local connections, and all tabs
-share one test account.
+Open [the counter](http://127.0.0.1:8097/) and click **Increment**.
+Each time you click, the browser solves a fresh challenge. Once the
+server verifies the proof, it adds one to the counter.
 
-The example uses Node's built-in SQLite module to store the counter
-and receipts in `zig-out/pilot.sqlite`. Some Node 24 releases print
-a warning because they still mark this module as experimental.
+The server only accepts local connections, and all tabs share a single
+test account. It saves the counter and receipts in `zig-out/pilot.sqlite`.
+You may see a warning on startup because some versions of Node.js 24
+still mark the built-in SQLite module as experimental.
 
-## Using the browser client
+## Use Orbit2 in a browser
 
 The build puts the client, workers and WebAssembly modules in
-`zig-out/web/`. Serve them from the same directory over HTTPS, using
-`application/wasm` for the WebAssembly modules and `text/javascript`
-for the JavaScript files. The example below assumes you serve
-that directory at `/pow/`.
+`zig-out/web/`. Serve these files together over HTTPS, using
+`application/wasm` for WebAssembly and `text/javascript` for JavaScript.
+The example below assumes you serve that directory at `/pow/`.
 
 ```js
 import { Client } from '/pow/orbit2.js';
@@ -85,29 +48,32 @@ export async function solve(challenge, signal) {
 }
 ```
 
-Pass the server's challenge as a 32-byte `Uint8Array`. You can reuse
-the same client for multiple challenges, but it can only work on
-one at a time. By default, it stops after 64 trials or 60 seconds,
-whichever comes first.
+Pass the challenge from your server as a 32-byte `Uint8Array`. You can
+reuse the same client across requests as long as you wait for one search
+to finish before starting the next. If you need to cancel a request, pass
+an `AbortSignal` as the second argument to the function above.
 
-To let up to four workers share the solver's tables, serve the page
-and workers with the following headers.
+By default, the client stops after 64 trials or 60 seconds, whichever
+comes first.
+
+### Using more than one worker
+
+The workers share 40.5 MiB of search tables, so adding a second worker
+won't double the memory needed for the search. Each worker still needs
+some memory of its own.
+
+Without cross-origin isolation, the client uses one worker. To let it
+use up to four, serve the page and its workers with these headers.
 
 ```http
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-Without cross-origin isolation, the client uses one worker.
+## Verify a proof on the server
 
-Run `npm pack` after building to package the browser client and Node.js
-verifier together as `orbit2-pow`.
-
-## Verifying a proof
-
-In Node.js, pass the challenge you issued and the proof you received
-as buffers or `Uint8Array` values. Use the challenge you saved on the
-server, even though the proof contains a copy of it.
+In Node.js, pass the original challenge and the browser's proof to
+`verify`. Both arguments can be Node.js buffers or `Uint8Array` values.
 
 ```js
 import { verify } from 'orbit2-pow/server';
@@ -115,50 +81,119 @@ import { verify } from 'orbit2-pow/server';
 const valid = verify(challenge, proof);
 ```
 
-The server loads `verify.wasm` once per Node.js worker. It uses a
-single 64 KiB page of memory and runs synchronously. The call returns
-`false` if the challenge isn't 32 bytes, the proof isn't 72 bytes or
-the proof doesn't match the challenge.
+Use the challenge you saved on the server as the first argument, even
+though the proof includes a copy. That way you can check that the
+browser solved the challenge you issued.
 
-For native applications, include `orbit2.h` and link against
-`orbit2-pow`. The call `o160_verify(challenge, 32, proof, 72)` returns
-1 for a valid proof.
+`verify` runs synchronously and returns `false` if the challenge isn't
+32 bytes, the proof isn't 72 bytes or the proof is invalid for that
+challenge. Each Node.js worker loads `verify.wasm` once, and the module
+uses a single 64 KiB page of memory.
 
-The verifier can't tell whether a challenge has expired or has already
-been used. Your server should issue each challenge for a specific
-session and action, check that it's still valid and accept it only once.
+If you're using the native library, include [orbit2.h](orbit2.h) and
+link against `orbit2-pow`. The call `o160_verify(challenge, 32, proof, 72)`
+returns 1 for a valid proof.
 
-In `example/gateway.mjs`, the server marks the challenge as used, adds
-one to the counter and saves a receipt in one SQLite transaction.
-If the reply gets lost, the browser can look up the receipt using the
-same operation ID.
+To package the browser client and Node.js verifier together as
+`orbit2-pow`, run `npm pack` after building.
 
-In your own application, check the user's identity before issuing a
-challenge and check their permissions again inside the transaction.
+### Accepting a request only once
 
-## Timing the verifiers
+The verifier checks the proof, but only your server knows whether the
+challenge has expired or has already been used.
+
+Check the user's identity before issuing a challenge and tie it to
+their session and the action they want to perform. When the proof
+comes back, check that the challenge is still valid and unused.
+
+In the [counter example](example/gateway.mjs), the server marks the
+challenge as used, increments the counter and saves a receipt in one
+SQLite transaction. If the reply gets lost, the browser can look up
+the receipt with the same operation ID to see whether the counter
+changed. In your own application, check the user's permissions again
+inside the transaction before applying the change.
+
+## How the search works
+
+The browser needs to find two groups of six indices, one on the left
+and one on the right. Each group is called a *witness*. Both sides use
+the same challenge and trial number, with one byte in the SHA-256 input
+to distinguish the left side from the right.
+
+### Finding a witness
+
+Each witness consists of three pairs of indices, A, B and C. For each
+index, the solver reads two values, `x` and `y`, from its hash. The
+index's position in the witness determines which bits to read. Two
+indices can form a pair if their `x` values match.
+
+Each pair also has a key. The solver multiplies the two indices in a
+binary field, then XORs the product with both `y` values to get the key.
+
+The solver starts by looking for pairs A and B with the same 20-bit
+key. Once it finds them, it hashes their four indices together with
+the shared key to work out which key it needs for C.
+
+The hash and shared key give the solver 16 starting values. For each
+one, it repeats `x = x * x - 2` 160 times, rounding the multiplication
+and subtraction separately to double precision. It then XORs the bit
+patterns of all 16 results with the hash. The low 21 bits give the
+target key for C.
+
+### Matching the two sides
+
+Once the solver finds a matching pair for C, it hashes the
+completed witness. Two witnesses form a proof when they come
+from opposite sides and their hashes match in the low 35 bits. If
+there's no match, the solver tries again with the next trial number.
+
+## Proof format
+
+A proof is 72 bytes long. All integers are little-endian.
+
+| Offset | Bytes | Contents |
+| ---: | ---: | --- |
+| 0 | 6 | Fixed header `43 50 57 94 14 00` |
+| 6 | 32 | Challenge |
+| 38 | 4 | Trial number |
+| 42 | 15 | Left witness |
+| 57 | 15 | Right witness |
+
+Each witness packs six 20-bit indices, each between 0 and 786,431.
+You can find the encoding and key calculations in
+[src/protocol.zig](src/protocol.zig) and the floating-point calculation
+in [src/orbit.zig](src/orbit.zig).
+
+## Run the tests
+
+After building Orbit2, run the native, WebAssembly and server tests
+from the repository root.
+
+```sh
+zig build test
+node tests/wasm.mjs
+node --test tests/server.mjs tests/gateway.mjs
+```
+
+The first proof in [tests/vectors.json](tests/vectors.json) takes one
+trial to find. The second takes two, so the tests also cover retries.
+
+## Compare verification times
 
 ```sh
 zig build benchmark -Dcpu=baseline
 node bench/verify.mjs
 ```
 
-The benchmark compares the native library, the server WASM module
-and the JavaScript verifier in `orbit2-pow/verify`. It checks the same
-proofs one at a time, then repeats the test with one bit changed in
-each proof. It reports the time per check in nanoseconds for nine
-runs and their median. Startup, HTTP and SQLite are outside the timer.
+The benchmark checks the same proofs with the native library, the
+server's WebAssembly module and the JavaScript verifier in
+`orbit2-pow/verify`. It then flips one bit in each proof and repeats
+the checks.
 
-By default it uses `tests/vectors.json`. You can pass another file in
-the same format with up to 128 proofs.
+For each verifier, you'll see the time per check in nanoseconds for
+nine runs and the median across those runs. The timings exclude startup,
+HTTP requests and SQLite operations.
 
-## Proof format
-
-The first six bytes are `43 50 57 94 14 00`, followed by the 32-byte
-challenge, a four-byte trial number and the left and right witnesses.
-Each 15-byte witness holds six 20-bit indices from 0 to 786,431.
-All integers are little-endian.
-
-See `src/protocol.zig` for the encoding and key calculations.
-The two proofs in `tests/vectors.json` took one and two trials,
-respectively.
+By default, the benchmark reads `tests/vectors.json`. To use your own
+proofs, pass the path to a file in the same format as the first argument
+to `node bench/verify.mjs`. The file can contain up to 128 proofs.
