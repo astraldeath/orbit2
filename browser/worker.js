@@ -55,8 +55,8 @@ self.onmessage = async ({ data: p }) => {
     )
       throw new RangeError('Invalid solve limits');
     let workers = p.automatic && parallelUnavailable ? 1 : p.workers;
-    const engine =
-      workers > 1 ? 'SIMD x ' + workers : p.scalar || simdUnavailable ? 'Scalar' : 'SIMD';
+    const serial = p.scalar || simdUnavailable ? 'Scalar' : 'SIMD';
+    const engine = workers > 1 ? 'SIMD x ' + workers : serial;
     const warm = active?.engine === engine;
     const args = [tags[p.algorithm], p.width, p.extra];
     let workspaceBytes;
@@ -79,7 +79,6 @@ self.onmessage = async ({ data: p }) => {
         }
       }
       if (workers === 1) {
-        const serial = p.scalar || simdUnavailable ? 'Scalar' : 'SIMD';
         try {
           active = await load(serial);
         } catch (e) {

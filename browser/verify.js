@@ -33,10 +33,10 @@ function lane(d, i) {
   return { low, high };
 }
 async function hash(bytes) {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes)));
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 }
 function product(a, b, degree) {
-  const poly = [0x1002b, 0x20009, 0x40009, 0x80027, 0x100009, 0x200005][degree - 16];
+  const poly = degree === 20 ? 0x100009 : 0x200005;
   let result = 0;
   while (b) {
     if (b & 1) result ^= a;
@@ -97,19 +97,19 @@ export async function verify(p, bytes) {
     }
     if (keys[side][0] !== keys[side][1]) return false;
   }
-  {
-    const targets = await Promise.all(
-      witnesses.map((w, side) =>
-        digest(4 + side, Uint8Array.of(...w.subarray(0, 10), ...u32(keys[side][0]))),
-      ),
-    );
-    for (const side of [0, 1]) {
-      const d = targets[side];
-      let target = (d[0] | (d[1] << 8) | (d[2] << 16)) & ((1 << (width + 1)) - 1);
-      target ^= orbit(d, 160, keys[side][0]);
-      if (keys[side][2] !== target) return false;
-    }
+
+  const targets = await Promise.all(
+    witnesses.map((w, side) =>
+      digest(4 + side, Uint8Array.of(...w.subarray(0, 10), ...u32(keys[side][0]))),
+    ),
+  );
+  for (const side of [0, 1]) {
+    const d = targets[side];
+    let target = (d[0] | (d[1] << 8) | (d[2] << 16)) & ((1 << (width + 1)) - 1);
+    target ^= orbit(d, keys[side][0]);
+    if (keys[side][2] !== target) return false;
   }
+
   const [left, right] = await Promise.all(witnesses.map((w, side) => digest(2 + side, w)));
   const bits = 2 * width + extra - 5;
   const whole = bits >>> 3;
@@ -117,19 +117,16 @@ export async function verify(p, bytes) {
   return ((left[whole] ^ right[whole]) & ((1 << (bits & 7)) - 1)) === 0;
 }
 
-function orbit(d, rounds, key) {
+function orbit(d, key) {
   const dv = new DataView(d.buffer, d.byteOffset, 8);
   const seed = (dv.getBigUint64(0, true) >> 21n) * 0xd1b54a32d192ed03n;
   const scratch = new DataView(new ArrayBuffer(8));
   let folded = 0;
   for (let i = 0n; i < 16n; i++) {
-    const offset =
-      rounds === 160
-        ? BigInt(key) * (i % 2n === 0n ? 0x94d049bb133111ebn : 0xbf58476d1ce4e5b9n)
-        : 0n;
+    const offset = BigInt(key) * (i % 2n === 0n ? 0x94d049bb133111ebn : 0xbf58476d1ce4e5b9n);
     const word = (seed + i * 0x9e3779b97f4a7c15n + offset) & 0xfffffffffffffn;
     let x = 1 + Number(word) / 4503599627370496;
-    for (let j = 0; j < rounds; j++) x = x * x - 2;
+    for (let j = 0; j < 160; j++) x = x * x - 2;
     scratch.setFloat64(0, x, true);
     folded ^= scratch.getUint32(0, true);
   }
