@@ -24,10 +24,9 @@ Open [the counter](http://127.0.0.1:8097/) and click **Increment**.
 Each time you click, the browser solves a fresh challenge. Once the
 server verifies the proof, it adds one to the counter.
 
-The server only accepts local connections, and all tabs share a single
-test account. It saves the counter and receipts in `zig-out/pilot.sqlite`.
-You may see a warning on startup because some versions of Node.js 24
-still mark the built-in SQLite module as experimental.
+The server only accepts local connections. All tabs share one counter,
+and you can see its value in the terminal. Restarting the server clears
+the counter, pending challenges and receipts.
 
 ## Use Orbit2 in a browser
 
@@ -106,12 +105,16 @@ Check the user's identity before issuing a challenge and tie it to
 their session and the action they want to perform. When the proof
 comes back, check that the challenge is still valid and unused.
 
-In the [counter example](example/gateway.mjs), the server marks the
-challenge as used, increments the counter and saves a receipt in one
-SQLite transaction. If the reply gets lost, the browser can look up
-the receipt with the same operation ID to see whether the counter
-changed. In your own application, check the user's permissions again
-inside the transaction before applying the change.
+The [counter example](example/gateway.mjs) keeps a random 32-byte
+challenge for each operation ID. Challenges expire after two minutes.
+When the browser sends back a proof, the server calls
+`verify(entry.challenge, proof)` and replaces the challenge with a
+receipt before incrementing the counter. If the reply gets lost, the
+browser can check the receipt for up to a day while the server is running.
+
+The example uses one local session and keeps everything in memory.
+For a persistent counter, check permissions again and save the change
+and receipt in the same database transaction that consumes the challenge.
 
 ## How the search works
 
@@ -191,8 +194,8 @@ server's WebAssembly module and the JavaScript verifier in
 the checks.
 
 For each verifier, you'll see the time per check in nanoseconds for
-nine runs and the median across those runs. The timings exclude startup,
-HTTP requests and SQLite operations.
+nine runs and the median across those runs. The timings exclude startup
+and HTTP requests.
 
 By default, the benchmark reads `tests/vectors.json`. To use your own
 proofs, pass the path to a file in the same format as the first argument
