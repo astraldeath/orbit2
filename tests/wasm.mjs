@@ -5,7 +5,10 @@ import { team, assist } from '../zig-out/web/team.mjs';
 import { verify } from '../zig-out/web/verify.js';
 
 function exercise(api, vector) {
-  const args = [148, 20, 0];
+  const extra = vector.extra ?? 0;
+  const args = [148, 20, extra];
+  assert.equal(api.workspaceSize(148, 20, 6), 0);
+  assert.equal(api.solve(148, 20, 256, 1), 1);
   assert.equal(api.workspaceSize(0x81, 20, 0), 0);
   assert.equal(api.solve(...args, 65), 1);
   const size = api.workspaceSize(...args);
@@ -18,15 +21,17 @@ function exercise(api, vector) {
   if (vector.trials === 2) assert.equal(api.solve(...args, 1), 3);
   assert.equal(api.solve(...args, 64), 0);
   assert.equal(api.verify(...args), 1);
+  assert.equal(api.verify(148, 20, extra ? 0 : 1), 0);
   const proof = new Uint8Array(api.memory.buffer, api.proofPtr(), 72).slice();
   assert.equal(Buffer.from(proof).toString('hex'), vector.proof);
-  return verify({ algorithm: 'O160', width: 20, extra: 0, challenge }, proof);
+  return verify({ algorithm: 'O160', width: 20, extra, challenge }, proof);
 }
 
 if (!isMainThread) {
   assist(workerData, () => parentPort.postMessage('ready'));
 } else {
   const vectors = JSON.parse(readFileSync(new URL('vectors.json', import.meta.url)));
+  const difficulty = JSON.parse(readFileSync(new URL('difficulty.json', import.meta.url)));
   const load = (name) =>
     new WebAssembly.Module(
       readFileSync(new URL('../zig-out/web/' + name + '.wasm', import.meta.url)),
@@ -40,13 +45,14 @@ if (!isMainThread) {
     });
     try {
       for (const v of vectors) assert.equal(await exercise(pool.api, v), true);
+      assert.equal(await exercise(pool.api, difficulty.at(-1)), true);
     } finally {
       pool.close();
     }
   }
   for (const name of ['orbit2-simd', 'orbit2-scalar']) {
     const api = new WebAssembly.Instance(load(name)).exports;
-    for (const v of vectors) assert.equal(await exercise(api, v), true);
+    for (const v of [...vectors, ...difficulty]) assert.equal(await exercise(api, v), true);
   }
   console.log('Verified scalar, SIMD and shared WASM proofs.');
 }

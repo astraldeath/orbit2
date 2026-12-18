@@ -33,8 +33,8 @@ export fn workspacePtr() usize {
 }
 
 fn params(mode: u32, w: u32, e: u32) ?pow.Params {
-    if (mode != 0x94 or w != 20 or e != 0) return null;
-    return .{ .mode = .dependent, .width = 20, .extra = 0 };
+    if (mode != 0x94 or w != 20 or e > pow.Params.max_extra) return null;
+    return .{ .mode = .dependent, .width = 20, .extra = @intCast(e) };
 }
 
 export fn workspaceSize(mode: u32, w: u32, e: u32) usize {

@@ -10,12 +10,14 @@ pub const Pair = [2]u32;
 pub const Lane = struct { x: u32, y: u32 };
 
 pub const Params = struct {
+    pub const max_extra = 5;
+
     mode: Mode,
     width: u8,
     extra: u8,
 
     pub fn valid(p: Params) bool {
-        return p.width == 20 and p.extra == 0;
+        return p.width == 20 and p.extra <= max_extra;
     }
     pub fn n(p: Params) u32 {
         return bit(p.width);

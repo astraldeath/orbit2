@@ -4,7 +4,9 @@ export function checkPuzzle(p) {
   if (
     p.algorithm !== 'O160' ||
     p.width !== 20 ||
-    p.extra !== 0 ||
+    !Number.isInteger(p.extra) ||
+    p.extra < 0 ||
+    p.extra > 5 ||
     !(p.challenge instanceof Uint8Array) ||
     p.challenge.length !== 32
   ) {

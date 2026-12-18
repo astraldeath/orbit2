@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { handle } from './gateway.mjs';
 
+const extra = Number(process.env.ORBIT2_EXTRA ?? 0);
+if (!Number.isInteger(extra) || extra < 0 || extra > 5) {
+  throw new RangeError('ORBIT2_EXTRA must be an integer from 0 to 5');
+}
 const port = Number(process.env.PORT ?? 8097);
 const host = '127.0.0.1:' + port;
 const origin = 'http://' + host;
@@ -31,7 +35,7 @@ createServer({ requestTimeout: 15000 }, (req, res) => {
   if (req.url.startsWith('/pow/')) {
     const cookies = req.headers.cookie?.split(/;\s*/);
     if (req.headers.origin !== origin || !cookies?.includes(cookie)) return res.writeHead(403).end();
-    return handle(req, res).catch(() => res.writeHead(500).end());
+    return handle(req, res, extra).catch(() => res.writeHead(500).end());
   }
 
   const file = assets.get(req.url);

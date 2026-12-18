@@ -11,6 +11,9 @@ extern "C" {
    only once for its intended action */
 uint8_t o160_verify(const uint8_t *challenge, size_t challenge_len,
                     const uint8_t *proof, size_t proof_len);
+/* pass the expected number of extra bits (0 to 5) from the server */
+uint8_t o160_verify_extra(const uint8_t *challenge, size_t challenge_len,
+                          const uint8_t *proof, size_t proof_len, uint32_t extra);
 #ifdef __cplusplus
 }
 #endif
