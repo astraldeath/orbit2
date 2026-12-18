@@ -53,4 +53,4 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             tag=next
           fi
-          npm publish dist/*.tgz --access public --tag "$tag" --ignore-scripts
+          npm publish ./dist/*.tgz --access public --tag "$tag" --ignore-scripts
