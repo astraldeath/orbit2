@@ -8,7 +8,11 @@ sets of numbers that satisfy the [pairing rules](#how-the-search-works).
 Once it finds a match, the browser sends back a 72-byte proof. The server
 can check those numbers directly without repeating the search.
 
-## Try it locally
+[Try Orbit2 in your browser](https://astraldeath.github.io/orbit2/).
+The demo generates a challenge and verifies the proof on your device.
+To see how a server checks the proof, you can run the counter below.
+
+## Run the counter locally
 
 You'll need Zig 0.17.1 and Node.js 24. The example and tests use Node's
 built-in modules, so there's nothing else to install.
