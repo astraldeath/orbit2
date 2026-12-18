@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Orbit2 counter</title>
+  <style>
+    body {
+      max-width: 35rem;
+      margin: 10vh auto;
+      padding: 1.2rem;
+      background: #f7faf9;
+      color: #142e39;
+      font: 17px/1.6 system-ui;
+    }
+    small {
+      color: #00685d;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+    }
+    h1 {
+      font-size: 2rem;
+      letter-spacing: -0.045em;
+      line-height: 1.15;
+    }
+    button {
+      background: #006c66;
+      color: white;
+      padding: 0.7rem 1rem;
+      border: none;
+      border-radius: 0.6rem;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.46;
+      cursor: auto;
+    }
+    output {
+      display: block;
+      margin: 1rem 0;
+    }
+    #cancel {
+      background: transparent;
+      color: #903838;
+    }
+    code {
+      overflow-wrap: anywhere;
+    }
+  </style>
+  <small>ORBIT2</small>
+  <h1>Local counter</h1>
+  <p>Click Increment to solve a challenge and add one to the counter.</p>
+  <button id="submit">Increment</button>
+  <button id="lookup" disabled>Check status</button>
+  <button id="cancel" disabled>Stop</button>
+  <output aria-live="polite">Ready</output>
+  <code></code>
+  <script type="module" src="/pilot.mjs"></script>
+</html>
