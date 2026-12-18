@@ -1,0 +1,83 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Expected tag v$version, got $GITHUB_REF_NAME"
+            exit 1
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - name: Build and test
+        run: |
+          zig fmt --check build.zig src bench
+          zig build test
+          zig build -Dcpu=baseline
+          node tests/wasm.mjs
+          node --test tests/server.mjs tests/gateway.mjs
+
+      - name: Package native library
+        run: |
+          mkdir dist
+          files=(orbit2.h LICENSE zig-out/lib)
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            files+=(zig-out/bin/orbit2-pow.dll)
+          fi
+          tar -czf "dist/orbit2-$RUNNER_OS-$RUNNER_ARCH.tar.gz" "${files[@]}"
+
+      - name: Test npm package
+        if: runner.os == 'Linux'
+        run: |
+          npm pack --pack-destination dist
+          mkdir smoke
+          cd smoke
+          echo '{}' > package.json
+          npm install --offline --ignore-scripts --no-audit --no-fund ../dist/*.tgz
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { Client } from 'orbit2-pow';
+          import { verify } from 'orbit2-pow/server';
+          import vectors from '../tests/vectors.json' with { type: 'json' };
+          assert.equal(typeof Client, 'function');
+          for (const { challenge, proof } of vectors) {
+            assert.ok(verify(Buffer.from(challenge, 'hex'), Buffer.from(proof, 'hex')));
+          }
+          JS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orbit2-${{ runner.os }}-${{ runner.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

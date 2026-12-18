@@ -200,3 +200,11 @@ and HTTP requests.
 By default, the benchmark reads `tests/vectors.json`. To use your own
 proofs, pass the path to a file in the same format as the first argument
 to `node bench/verify.mjs`. The file can contain up to 128 proofs.
+
+## Publishing a release
+
+Set the version in `package.json` and push the matching tag, such as
+`v0.1.0-rc.1`. Once the tests pass on Linux, macOS and Windows, GitHub
+Actions attaches the native libraries and npm package to the release
+and publishes `orbit2-pow` to npm. Prereleases use `next` on npm and
+stable releases use `latest`.
