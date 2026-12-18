@@ -43,6 +43,28 @@ The three pairs together form a *witness*. We hash each witness
 and keep the low 35 bits. A match between the two sides gives us a
 proof. If we find no match, we try the next trial number.
 
+## Building and testing
+
+Use Zig 0.17.1 to build the native library and WebAssembly modules.
+The example and tests run on Node.js 24 with no extra packages.
+
+```sh
+zig build -Dcpu=baseline
+zig build test
+node tests/wasm.mjs
+node --test tests/server.mjs tests/gateway.mjs
+```
+
+Run `node example/server.mjs` and open
+[the counter](http://127.0.0.1:8097/). Each time you add one to the
+counter, the browser solves a new challenge and the server checks
+the proof. The server only accepts local connections, and all tabs
+share one test account.
+
+The example uses Node's built-in SQLite module to store the counter
+and receipts in `zig-out/pilot.sqlite`. Some Node 24 releases print
+a warning because they still mark this module as experimental.
+
 ## Using the browser client
 
 The build puts the client, workers and WebAssembly modules in
@@ -80,6 +102,55 @@ Without cross-origin isolation, the client uses one worker.
 
 Run `npm pack` after building to package the browser client and Node.js
 verifier together as `orbit2-pow`.
+
+## Verifying a proof
+
+In Node.js, pass the challenge you issued and the proof you received
+as buffers or `Uint8Array` values. Use the challenge you saved on the
+server, even though the proof contains a copy of it.
+
+```js
+import { verify } from 'orbit2-pow/server';
+
+const valid = verify(challenge, proof);
+```
+
+The server loads `verify.wasm` once per Node.js worker. It uses a
+single 64 KiB page of memory and runs synchronously. The call returns
+`false` if the challenge isn't 32 bytes, the proof isn't 72 bytes or
+the proof doesn't match the challenge.
+
+For native applications, include `orbit2.h` and link against
+`orbit2-pow`. The call `o160_verify(challenge, 32, proof, 72)` returns
+1 for a valid proof.
+
+The verifier can't tell whether a challenge has expired or has already
+been used. Your server should issue each challenge for a specific
+session and action, check that it's still valid and accept it only once.
+
+In `example/gateway.mjs`, the server marks the challenge as used, adds
+one to the counter and saves a receipt in one SQLite transaction.
+If the reply gets lost, the browser can look up the receipt using the
+same operation ID.
+
+In your own application, check the user's identity before issuing a
+challenge and check their permissions again inside the transaction.
+
+## Timing the verifiers
+
+```sh
+zig build benchmark -Dcpu=baseline
+node bench/verify.mjs
+```
+
+The benchmark compares the native library, the server WASM module
+and the JavaScript verifier in `orbit2-pow/verify`. It checks the same
+proofs one at a time, then repeats the test with one bit changed in
+each proof. It reports the time per check in nanoseconds for nine
+runs and their median. Startup, HTTP and SQLite are outside the timer.
+
+By default it uses `tests/vectors.json`. You can pass another file in
+the same format with up to 128 proofs.
 
 ## Proof format
 
