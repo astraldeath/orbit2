@@ -20,7 +20,7 @@ test('server and JavaScript verifiers agree on every single-bit change', async (
   for (const row of vectors) {
     const challenge = Buffer.from(row.challenge, 'hex');
     const proof = Buffer.from(row.proof, 'hex');
-    const p = { algorithm: 'O160', width: 20, extra: 0, challenge };
+    const p = { algorithm: 'O160', width: 20, challenge };
     assert.equal(verify(challenge, proof), true);
     assert.equal(await javascript(p, proof), true);
     for (let i = 0; i < 576; i++) {
@@ -42,20 +42,23 @@ test('proofs only verify at the difficulty the server requested', async () => {
   for (const row of [vectors[0], ...difficulty]) {
     const challenge = Buffer.from(row.challenge, 'hex');
     const proof = Buffer.from(row.proof, 'hex');
-    const expected = row.extra ?? 0;
-    assert.equal(verify(challenge, proof), expected === 0);
-    for (let extra = 0; extra <= 5; extra++) {
-      const puzzle = { algorithm: 'O160', width: 20, extra, challenge };
-      assert.equal(verify(challenge, proof, extra), extra === expected);
-      assert.equal(await javascript(puzzle, proof), extra === expected);
-      const changed = Buffer.from(proof);
-      changed[5] = extra;
-      assert.equal(verify(challenge, changed, extra), extra === expected);
-      assert.equal(await javascript(puzzle, changed), extra === expected);
+    const expected = row.difficulty ?? 35;
+    if (row.scalarProof) {
+      assert.equal(verify(challenge, Buffer.from(row.scalarProof, 'hex'), expected), true);
     }
-    for (const extra of [-1, 0.5, 6, 256, 2 ** 32, '0', null, NaN]) {
-      assert.equal(verify(challenge, proof, extra), false);
-      await assert.rejects(javascript({ algorithm: 'O160', width: 20, extra, challenge }, proof), RangeError);
+    assert.equal(verify(challenge, proof), expected === 35);
+    for (let difficulty = 32; difficulty <= 40; difficulty++) {
+      const puzzle = { algorithm: 'O160', width: 20, difficulty, challenge };
+      assert.equal(verify(challenge, proof, difficulty), difficulty === expected);
+      assert.equal(await javascript(puzzle, proof), difficulty === expected);
+      const changed = Buffer.from(proof);
+      changed[5] = difficulty;
+      assert.equal(verify(challenge, changed, difficulty), difficulty === expected);
+      assert.equal(await javascript(puzzle, changed), difficulty === expected);
+    }
+    for (const difficulty of [0, 31, 32.5, 41, 291, 2 ** 32, '35', null, NaN]) {
+      assert.equal(verify(challenge, proof, difficulty), false);
+      await assert.rejects(javascript({ algorithm: 'O160', width: 20, difficulty, challenge }, proof), RangeError);
     }
   }
 });

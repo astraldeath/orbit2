@@ -7,8 +7,8 @@ import { handle } from '../example/gateway.mjs';
 import difficulty from './difficulty.json' with { type: 'json' };
 import vectors from './vectors.json' with { type: 'json' };
 
-async function setup(t, extra = 0) {
-  const server = createServer((req, res) => handle(req, res, extra)).listen(0, '127.0.0.1');
+async function setup(t, difficulty = 35) {
+  const server = createServer((req, res) => handle(req, res, difficulty)).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
   const url = 'http://127.0.0.1:' + server.address().port + '/pow/';
@@ -45,13 +45,13 @@ test('only one submission counts and a retry finds its receipt', async (t) => {
 });
 
 test('the server checks the difficulty it issued', async (t) => {
-  const post = await setup(t, 3);
+  const post = await setup(t, 34);
   const id = Buffer.alloc(16, 3);
   const [, easier, expected] = difficulty;
   assert.equal(easier.challenge, expected.challenge);
   t.mock.method(crypto, 'randomBytes', () => Buffer.from(expected.challenge, 'hex'));
   const response = await post('challenge', id);
-  assert.equal(response.headers.get('Orbit2-Extra'), '3');
+  assert.equal(response.headers.get('Orbit2-Difficulty'), '34');
   const submit = (v) => post('complete', Buffer.concat([id, Buffer.from(v.proof, 'hex')]));
   assert.equal((await submit(easier)).status, 403);
   assert.equal((await submit(expected)).status, 204);

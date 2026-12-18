@@ -21,7 +21,7 @@ export class Client {
   }
 
   async solve(opts) {
-    opts = { algorithm: 'O160', width: 20, extra: 0, ...opts };
+    opts = { algorithm: 'O160', width: 20, difficulty: 35, ...opts };
     checkPuzzle(opts);
     if (this.cancel) throw new Error('Worker already busy');
     const {
@@ -30,7 +30,7 @@ export class Client {
       trialLimit = 64,
       algorithm,
       width,
-      extra,
+      difficulty,
       scalar = false,
     } = opts;
     if (signal != null && !(signal instanceof AbortSignal))
@@ -102,7 +102,7 @@ export class Client {
         worker.postMessage({
           algorithm,
           width,
-          extra,
+          difficulty,
           challenge: new Uint8Array(opts.challenge),
           trialLimit,
           scalar,

@@ -9,9 +9,9 @@ const { memory, __heap_base, check } = new WebAssembly.Instance(new WebAssembly.
 const base = __heap_base.value;
 const input = new Uint8Array(memory.buffer, base, 104);
 
-export function verify(challenge, proof, extra = 0) {
+export function verify(challenge, proof, difficulty = 35) {
   if (
-    !Number.isInteger(extra) || extra < 0 || extra > 5 ||
+    !Number.isInteger(difficulty) || difficulty < 32 || difficulty > 40 ||
     !isUint8Array(challenge) ||
     challenge.length !== 32 ||
     !isUint8Array(proof) ||
@@ -21,5 +21,5 @@ export function verify(challenge, proof, extra = 0) {
 
   input.set(challenge);
   input.set(proof, 32);
-  return check(base, base + 32, extra) === 1;
+  return check(base, base + 32, difficulty) === 1;
 }

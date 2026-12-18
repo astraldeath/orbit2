@@ -4,9 +4,9 @@ export function checkPuzzle(p) {
   if (
     p.algorithm !== 'O160' ||
     p.width !== 20 ||
-    !Number.isInteger(p.extra) ||
-    p.extra < 0 ||
-    p.extra > 5 ||
+    !Number.isInteger(p.difficulty) ||
+    p.difficulty < 32 ||
+    p.difficulty > 40 ||
     !(p.challenge instanceof Uint8Array) ||
     p.challenge.length !== 32
   ) {
@@ -50,11 +50,12 @@ function product(a, b, degree) {
 }
 
 export async function verify(p, bytes) {
+  p = { difficulty: 35, ...p };
   checkPuzzle(p);
   if (!(bytes instanceof Uint8Array) || bytes.length !== 72) return false;
   const proof = new Uint8Array(bytes);
-  const { algorithm, width, extra } = p;
-  const header = Uint8Array.of(67, 80, 87, tags[algorithm], width, extra, ...p.challenge);
+  const { algorithm, width, difficulty } = p;
+  const header = Uint8Array.of(67, 80, 87, tags[algorithm], width, difficulty, ...p.challenge);
   if (!header.every((v, i) => proof[i] === v)) return false;
   const witnesses = [proof.subarray(42, 57), proof.subarray(57, 72)];
   const pairs = witnesses.map(unpack);
@@ -113,10 +114,9 @@ export async function verify(p, bytes) {
   }
 
   const [left, right] = await Promise.all(witnesses.map((w, side) => digest(2 + side, w)));
-  const bits = 2 * width + extra - 5;
-  const whole = bits >>> 3;
+  const whole = difficulty >>> 3;
   for (let i = 0; i < whole; i++) if (left[i] !== right[i]) return false;
-  return ((left[whole] ^ right[whole]) & ((1 << (bits & 7)) - 1)) === 0;
+  return ((left[whole] ^ right[whole]) & ((1 << (difficulty & 7)) - 1)) === 0;
 }
 
 function orbit(d, key) {

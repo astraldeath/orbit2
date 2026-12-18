@@ -10,14 +10,16 @@ pub const Pair = [2]u32;
 pub const Lane = struct { x: u32, y: u32 };
 
 pub const Params = struct {
-    pub const max_extra = 5;
+    pub fn validDifficulty(bits: u32) bool {
+        return bits >= 32 and bits <= 40;
+    }
 
     mode: Mode,
     width: u8,
-    extra: u8,
+    difficulty: u8 = 35,
 
     pub fn valid(p: Params) bool {
-        return p.width == 20 and p.extra <= max_extra;
+        return p.width == 20 and validDifficulty(p.difficulty);
     }
     pub fn n(p: Params) u32 {
         return bit(p.width);
@@ -32,7 +34,7 @@ pub const Params = struct {
         return if (color != 2) p.width else p.width + 1;
     }
     pub fn header(p: Params, challenge: Challenge) [38]u8 {
-        return "CPW".* ++ [3]u8{ @backingInt(p.mode), p.width, p.extra } ++ challenge;
+        return "CPW".* ++ [3]u8{ @backingInt(p.mode), p.width, p.difficulty } ++ challenge;
     }
 };
 
@@ -129,7 +131,7 @@ pub const Context = struct {
     }
     pub fn root(ctx: Context, w: Witness) u64 {
         const d = ctx.digest(2, &pack(w));
-        const mask = (@as(u64, 1) << @intCast(2 * ctx.p.width + ctx.p.extra - 5)) - 1;
+        const mask = (@as(u64, 1) << @intCast(ctx.p.difficulty)) - 1;
         return std.mem.readInt(u64, d[0..8], .little) & mask;
     }
 };
@@ -194,7 +196,7 @@ pub fn verifyFour(p: Params, challenge: Challenge, proof: *const Proof) bool {
 
 test "four proof leaves preserve both side tags and all digest bytes" {
     const sha4 = @import("sha4.zig");
-    const p = Params{ .mode = .dependent, .width = 20, .extra = 0 };
+    const p = Params{ .mode = .dependent, .width = 20 };
     const indices = [4]u32{ 0, 0x10203, 0x10203, p.limit() - 1 };
     for ([_]u32{ 0, 0x12345678, 0xffffffff }) |trial| {
         var ctx = Context.init(p, @splat(0xa5), trial, 0);

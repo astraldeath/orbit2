@@ -58,7 +58,7 @@ self.onmessage = async ({ data: p }) => {
     const serial = p.scalar || simdUnavailable ? 'Scalar' : 'SIMD';
     const engine = workers > 1 ? 'SIMD x ' + workers : serial;
     const warm = active?.engine === engine;
-    const args = [tags[p.algorithm], p.width, p.extra];
+    const args = [tags[p.algorithm], p.width, p.difficulty];
     let workspaceBytes;
     if (!warm) {
       active?.close?.();

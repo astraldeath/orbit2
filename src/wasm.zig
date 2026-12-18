@@ -32,20 +32,20 @@ export fn workspacePtr() usize {
     return std.mem.alignForward(usize, @intFromPtr(&__heap_base), 8);
 }
 
-fn params(mode: u32, w: u32, e: u32) ?pow.Params {
-    if (mode != 0x94 or w != 20 or e > pow.Params.max_extra) return null;
-    return .{ .mode = .dependent, .width = 20, .extra = @intCast(e) };
+fn params(mode: u32, w: u32, difficulty: u32) ?pow.Params {
+    if (mode != 0x94 or w != 20 or !pow.Params.validDifficulty(difficulty)) return null;
+    return .{ .mode = .dependent, .width = 20, .difficulty = @intCast(difficulty) };
 }
 
-export fn workspaceSize(mode: u32, w: u32, e: u32) usize {
-    return pow.requiredMemory(params(mode, w, e) orelse return 0) catch 0;
+export fn workspaceSize(mode: u32, w: u32, difficulty: u32) usize {
+    return pow.requiredMemory(params(mode, w, difficulty) orelse return 0) catch 0;
 }
 
-export fn solve(mode: u32, w: u32, e: u32, trials: u32) u32 {
+export fn solve(mode: u32, w: u32, difficulty: u32, trials: u32) u32 {
     stats = .{};
     proof = @splat(0);
     if (trials == 0 or trials > 64) return 1;
-    const p = params(mode, w, e) orelse return 1;
+    const p = params(mode, w, difficulty) orelse return 1;
     const bytes = pow.requiredMemory(p) catch return 1;
     const start = workspacePtr();
     if (@as(u64, @wasmMemorySize(0)) * 65536 < start + bytes) return 2;
@@ -57,6 +57,6 @@ export fn solve(mode: u32, w: u32, e: u32, trials: u32) u32 {
     return 0;
 }
 
-export fn verify(mode: u32, w: u32, e: u32) u32 {
-    return @intFromBool(pow.verify(params(mode, w, e) orelse return 0, challenge, &proof));
+export fn verify(mode: u32, w: u32, difficulty: u32) u32 {
+    return @intFromBool(pow.verify(params(mode, w, difficulty) orelse return 0, challenge, &proof));
 }

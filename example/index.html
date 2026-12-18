@@ -6,14 +6,17 @@
 
   <h1>Orbit2</h1>
   <p>Your browser generates a challenge, finds a proof and verifies it locally.</p>
-  <label for="extra">Difficulty</label>
-  <select id="extra">
-    <option value="0">35 bits (default)</option>
-    <option value="1">36 bits</option>
-    <option value="2">37 bits</option>
-    <option value="3">38 bits</option>
-    <option value="4">39 bits</option>
-    <option value="5">40 bits</option>
+  <label for="difficulty">Difficulty</label>
+  <select id="difficulty">
+    <option value="32">32 bits</option>
+    <option value="33">33 bits</option>
+    <option value="34">34 bits</option>
+    <option value="35" selected>35 bits (default)</option>
+    <option value="36">36 bits</option>
+    <option value="37">37 bits</option>
+    <option value="38">38 bits</option>
+    <option value="39">39 bits</option>
+    <option value="40">40 bits</option>
   </select>
   <button id="solve" disabled>Solve</button>
   <button id="stop" hidden>Stop</button>
@@ -24,28 +27,28 @@
   <script type="module">
     import { Orbit2 } from './orbit2.js';
 
-    const difficulty = document.querySelector('#extra');
+    const selector = document.querySelector('#difficulty');
     const solve = document.querySelector('#solve');
     const stop = document.querySelector('#stop');
     const output = document.querySelector('output');
 
     solve.disabled = false;
     solve.onclick = async () => {
-      const extra = Number(difficulty.value);
-      difficulty.disabled = true;
+      const difficulty = Number(selector.value);
+      selector.disabled = true;
       solve.disabled = true;
       stop.hidden = false;
       output.textContent = 'Solving...';
 
       try {
         const challenge = crypto.getRandomValues(new Uint8Array(32));
-        const { proof, totalMs, trials } = await Orbit2.solve({ challenge, extra });
+        const { proof, totalMs, trials } = await Orbit2.solve({ challenge, difficulty });
         const count = trials === 1 ? '1 trial' : trials + ' trials';
-        output.textContent = `Verified a ${proof.length}-byte proof at ${35 + extra} bits in ${Math.round(totalMs)} ms (${count}).`;
+        output.textContent = `Verified a ${proof.length}-byte proof at ${difficulty} bits in ${Math.round(totalMs)} ms (${count}).`;
       } catch (error) {
         output.textContent = error.name === 'AbortError' ? 'Stopped.' : error.message;
       } finally {
-        difficulty.disabled = false;
+        selector.disabled = false;
         solve.disabled = false;
         stop.hidden = true;
       }

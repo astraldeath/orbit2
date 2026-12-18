@@ -285,7 +285,7 @@ const Tables = struct {
         }
 
         fn drainRoots(q: *Join, t: *Tables, ctx: Context, side: u8) !?[2]Witness {
-            const mask = (@as(u64, 1) << @intCast(2 * ctx.p.width + ctx.p.extra - 5)) - 1;
+            const mask = (@as(u64, 1) << @intCast(ctx.p.difficulty)) - 1;
             var labels: [4]u64 = undefined;
             if (simd and q.count == 4) {
                 labels = sha4.queued(ctx.prefix, 2, &q.roots, {}, q.start, simd);

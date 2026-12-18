@@ -28,8 +28,8 @@ Open [the counter](http://127.0.0.1:8097/) and click **Increment**.
 Each time you click, the browser solves a fresh challenge. Once the
 server verifies the proof, it adds one to the counter.
 
-To try a harder challenge, set the `ORBIT2_EXTRA` environment variable
-to a number from 1 to 5 before starting the server.
+To change the difficulty, set `ORBIT2_DIFFICULTY` to an integer from
+32 to 40 before starting the server.
 
 The server only accepts local connections. All tabs share one counter,
 and you can see its value in the terminal. Restarting the server clears
@@ -64,26 +64,27 @@ comes first.
 
 ### Choosing the difficulty
 
-By default, the last 35 bits of the two hashes have to match. Set
-`extra` to an integer from 0 to 5 to require up to 40 matching bits.
+The difficulty is the number of low bits that must match in the two
+hashes. You can choose any integer from 32 to 40. The default is 35.
 For example, to require 37 bits, use the same setting on both ends.
 
 ```js
 // browser
-const { proof } = await client.solve({ challenge, extra: 2 });
+const { proof } = await client.solve({ challenge, difficulty: 37 });
 
 // server
-const valid = verify(challenge, proof, 2);
+const valid = verify(challenge, proof, 37);
 ```
 
 Choose the difficulty on the server and save it with the challenge.
 Send both to the browser. When checking the proof, use the value you
 saved. A proof only works at the difficulty it was made for.
 
-Each extra bit halves the chance that a random pair matches. The time
-to find a proof varies, and harder challenges are more likely to hit
-the trial or time limit. All settings use the same 40.5 MiB of search
-tables and the same 72-byte proof.
+Each additional bit halves the chance that a random pair matches.
+Even at 32 bits, the browser still has to build the search tables.
+Harder challenges are more likely to hit the trial or time limit.
+All settings use the same 40.5 MiB of search tables and the same
+72-byte proof.
 
 ### Using more than one worker
 
@@ -120,9 +121,9 @@ challenge. Each Node.js worker loads `verify.wasm` once, and the module
 uses a single 64 KiB page of memory.
 
 If you're using the native library, include [orbit2.h](orbit2.h) and
-link against `orbit2-pow`. The call `o160_verify(challenge, 32, proof, 72)`
-returns 1 for a valid proof at the default difficulty. For other settings,
-use `o160_verify_extra(challenge, 32, proof, 72, extra)`.
+link against `orbit2-pow`. Pass the expected difficulty as the last argument
+to `o160_verify(challenge, 32, proof, 72, difficulty)`. It returns 1 for a valid
+proof.
 
 To package the browser client and Node.js verifier together as
 `orbit2-pow`, run `npm pack` after building.
@@ -139,7 +140,7 @@ comes back, check that the challenge is still valid and unused.
 The [counter example](example/gateway.mjs) keeps a random 32-byte
 challenge for each operation ID. Challenges expire after two minutes.
 When the browser sends back a proof, the server calls
-`verify(entry.challenge, proof, entry.extra)` and replaces the challenge with a
+`verify(entry.challenge, proof, entry.difficulty)` and replaces the challenge with a
 receipt before incrementing the counter. If the reply gets lost, the
 browser can check the receipt for up to a day while the server is running.
 
@@ -178,7 +179,7 @@ target key for C.
 
 Once the solver finds a matching pair for C, it hashes the
 completed witness. Two witnesses form a proof when they come
-from opposite sides and their hashes match in the low `35 + extra` bits. If
+from opposite sides and their hashes match in the low `difficulty` bits. If
 there's no match, the solver tries again with the next trial number.
 
 ## Proof format
@@ -188,7 +189,7 @@ A proof is 72 bytes long. All integers are little-endian.
 | Offset | Bytes | Contents |
 | ---: | ---: | --- |
 | 0 | 5 | Fixed header `43 50 57 94 14` |
-| 5 | 1 | Extra matching bits (0 to 5) |
+| 5 | 1 | Difficulty in bits (32 to 40) |
 | 6 | 32 | Challenge |
 | 38 | 4 | Trial number |
 | 42 | 15 | Left witness |
@@ -212,6 +213,7 @@ node --test tests/server.mjs tests/gateway.mjs
 
 The first proof in [tests/vectors.json](tests/vectors.json) takes one
 trial to find. The second takes two, so the tests also cover retries.
+[tests/difficulty.json](tests/difficulty.json) covers the other eight settings.
 
 ## Compare verification times
 

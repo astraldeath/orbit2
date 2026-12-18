@@ -18,12 +18,12 @@ const samples = rows.map((row) => {
   const challenge = Buffer.from(row.challenge, 'hex');
   const proof = Buffer.from(row.proof, 'hex');
   if (challenge.length !== 32 || proof.length !== 72) throw new Error('Bad vector length');
-  return { challenge, proof, algorithm: 'O160', width: 20, extra: 0 };
+  return { challenge, proof, algorithm: 'O160', width: 20, difficulty: row.difficulty ?? 35 };
 });
 
 function native(inputs, rounds, expected) {
-  const args = inputs.map(({ challenge, proof }) =>
-    Buffer.concat([challenge, proof]).toString('hex'),
+  const args = inputs.map(({ challenge, proof, difficulty }) =>
+    Buffer.concat([challenge, proof, Buffer.of(difficulty)]).toString('hex'),
   );
   const run = spawnSync(exe, [String(rounds), String(Number(expected)), ...args], {
     encoding: 'utf8',
@@ -38,7 +38,7 @@ function wasm(inputs, rounds, expected) {
   const start = process.hrtime.bigint();
   for (let i = 0; i < rounds; i++) {
     for (const p of inputs)
-      if (verify(p.challenge, p.proof) !== expected) throw new Error('WASM mismatch');
+      if (verify(p.challenge, p.proof, p.difficulty) !== expected) throw new Error('WASM mismatch');
   }
   return Number(process.hrtime.bigint() - start);
 }

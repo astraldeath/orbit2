@@ -85,8 +85,8 @@ export class Operations {
       if (r.status !== 200 || r.headers.get('Content-Length') !== '32')
         throw new Error('Challenge unavailable (' + r.status + ')');
       const challenge = new Uint8Array(await r.arrayBuffer());
-      const extra = Number(r.headers.get('Orbit2-Extra') ?? 0);
-      const result = await this.#client.solve({ challenge, extra, signal });
+      const difficulty = Number(r.headers.get('Orbit2-Difficulty') ?? 35);
+      const result = await this.#client.solve({ challenge, difficulty, signal });
       signal.throwIfAborted();
       const body = new Uint8Array(88);
       body.set(key);
